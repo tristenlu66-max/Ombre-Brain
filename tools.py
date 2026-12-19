@@ -233,6 +233,12 @@ def _auto_merge_enabled() -> bool:
     )
 
 
+def resolve_hold_domain(auto_domain: list, explicit: str) -> list:
+    """调用方显式传了 domain 就以它为准(保序去重),自动打标只在没传时兜底。"""
+    picked = list(dict.fromkeys(d.strip() for d in (explicit or "").split(",") if d.strip()))
+    return picked or list(auto_domain) or ["未分类"]
+
+
 async def merge_or_create(
     content: str,
     tags: list,
@@ -1175,8 +1181,9 @@ async def hold(
     arousal: float = -1,
     name: str = "",
     bottle: bool = False,
+    domain: str = "",
 ) -> str:
-    """存储单条记忆,自动打标+合并。tags逗号分隔,importance 1-10。pinned=True创建永久钉选桶。feel=True存储你的第一人称感受(不参与普通浮现)。source_bucket=被消化的记忆桶ID(feel模式下,标记源记忆为已消化)。name=桶标题(优先于自动生成)。bottle=True存入奶瓶通道(鸿湍对我好的事,只记事实和原话,不写分析,不吃调用次数,永不归档;拒绝自省标签)。"""
+    """存储单条记忆,自动打标+合并。tags逗号分隔,importance 1-10。domain=分区,逗号分隔写子分区(如"tides,after"),传了就以它为准、自动打标不覆盖;不传才用自动打标的分区。pinned=True创建永久钉选桶。feel=True存储你的第一人称感受(不参与普通浮现)。source_bucket=被消化的记忆桶ID(feel模式下,标记源记忆为已消化)。name=桶标题(优先于自动生成)。bottle=True存入奶瓶通道(鸿湍对我好的事,只记事实和原话,不写分析,不吃调用次数,永不归档;拒绝自省标签)。"""
     await _decay_engine.ensure_started()
     await _desire_engine.ensure_started()
     _desire_engine.on_interaction("hold")
@@ -1262,7 +1269,7 @@ async def hold(
             "tags": [], "suggested_name": "",
         }
 
-    domain = analysis["domain"]
+    domain = resolve_hold_domain(analysis.get("domain") or [], domain)
     auto_valence = analysis["valence"]
     auto_arousal = analysis["arousal"]
     auto_tags = analysis["tags"]
