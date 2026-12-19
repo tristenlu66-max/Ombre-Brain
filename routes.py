@@ -1261,7 +1261,9 @@ async def api_calendar_summary(request):
         month = int(request.query_params.get("month", "6"))
         prefix = f"{year}-{month:02d}"
 
-        all_buckets = await _bucket_mgr.list_all(include_archive=False)
+        # 含归档桶:衰减归档的桶内容完好,日历是回看历史,不该因为"沉底"就让那天变空白。
+        # 归档桶在 types 里计为 "archived",前端单独用灰点标出。
+        all_buckets = await _bucket_mgr.list_all(include_archive=True)
         days = defaultdict(lambda: {"count": 0, "types": defaultdict(int), "valence_sum": 0.0})
 
         for b in all_buckets:
@@ -1298,7 +1300,8 @@ async def api_timeline(request):
         month = request.query_params.get("month", "")
         limit = int(request.query_params.get("limit", "200"))
 
-        all_buckets = await _bucket_mgr.list_all(include_archive=False)
+        # 和日历一致:含归档桶,否则点开某天会看不到被衰减归档的记忆。
+        all_buckets = await _bucket_mgr.list_all(include_archive=True)
 
         if year and month:
             prefix = f"{int(year)}-{int(month):02d}"
