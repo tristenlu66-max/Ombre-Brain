@@ -700,6 +700,7 @@ body {
   <div style="display:flex;gap:12px;margin-top:10px;font-size:10px;color:var(--text-tertiary);flex-wrap:wrap;">
     <span>● <span data-i18n="legend_bucket">bucket</span></span>
     <span style="color:var(--note);">● <span data-i18n="legend_note">note</span></span>
+    <span style="color:var(--text-tertiary);">● <span data-i18n="legend_archived">archived</span></span>
     <span>|</span>
     <span style="display:flex;gap:2px;align-items:center;">
       <span style="display:inline-block;width:12px;height:8px;border-radius:2px;background:var(--v-cold);"></span>
@@ -952,7 +953,7 @@ const I18N = {
     import_hint:"拖入文件或点击选择", import_preserve:"保留原文模式",
     note_modal_title:"鸿湍的笔记", note_title_ph:"标题（可选）", note_content_ph:"写下这一刻的想法…",
     cancel:"取消", save:"保存",
-    write_note:"写一条", legend_bucket:"记忆桶", legend_note:"笔记", legend_valence:"低落 ← → 明亮",
+    write_note:"写一条", legend_bucket:"记忆桶", legend_note:"笔记", legend_archived:"已归档", legend_valence:"低落 ← → 明亮",
     empty_buckets:"还没有记忆桶", auth_first_time:"首次使用，请设置密码",
     auth_set_pwd:"设置密码（至少6位）", auth_confirm_pwd:"确认密码",
     auth_setup_btn:"设置密码并进入", auth_enter_pwd:"输入访问密码", auth_login_btn:"登录",
@@ -987,7 +988,7 @@ const I18N = {
     import_hint:"Drop file or tap to select", import_preserve:"Preserve raw mode",
     note_modal_title:"鸿湍's Note", note_title_ph:"Title (optional)", note_content_ph:"Write your thoughts…",
     cancel:"Cancel", save:"Save",
-    write_note:"Write", legend_bucket:"bucket", legend_note:"note", legend_valence:"low ← → bright",
+    write_note:"Write", legend_bucket:"bucket", legend_note:"note", legend_archived:"archived", legend_valence:"low ← → bright",
     empty_buckets:"No memory buckets yet", auth_first_time:"First time — set a password",
     auth_set_pwd:"Set password (min 6 chars)", auth_confirm_pwd:"Confirm password",
     auth_setup_btn:"Set password & enter", auth_enter_pwd:"Enter password", auth_login_btn:"Login",
@@ -1369,6 +1370,7 @@ function renderCalGrid(){
       const types=info.types||{};
       if((types.dynamic||0)+(types.permanent||0)+(types.feel||0)>0) dots+=`<span class="cal-dot" style="background:var(--accent);"></span>`;
       if(types.note>0) dots+=`<span class="cal-dot" style="background:var(--note);"></span>`;
+      if(types.archived>0) dots+=`<span class="cal-dot" style="background:var(--text-tertiary);opacity:.6;"></span>`;
     }
     html+=`<div class="cal-cell${isToday?' today':''}" onclick="showCalDay('${ds}')" style="${info&&info.count?'background:'+valenceColor(info.avg_valence).replace(')',','+(.15+.4*Math.min(info.count/8,1)).toFixed(2)+')'):''}">
       <span class="cal-day"${isToday?' style="font-weight:600;color:var(--accent);"':''}>${d}</span>
@@ -1418,8 +1420,9 @@ let _expandedTl=null;
 function renderTlItem(item){
   const isNote=item.type==='note';
   const borderC=isNote?'var(--note)':'var(--border)';
-  const typeC=isNote?'var(--note)':item.type==='feel'?'var(--feel)':item.type==='i'?'var(--self-i)':'var(--accent)';
-  const typeLabel=isNote?(LANG==='zh'?'鸿湍':'note'):item.type||'dynamic';
+  const isArch=item.type==='archived';
+  const typeC=isNote?'var(--note)':isArch?'var(--text-tertiary)':item.type==='feel'?'var(--feel)':item.type==='i'?'var(--self-i)':'var(--accent)';
+  const typeLabel=isNote?(LANG==='zh'?'鸿湍':'note'):isArch?(LANG==='zh'?'已归档':'archived'):item.type||'dynamic';
   const time=(item.created||'').substring(11,16);
   const uid='tl-'+item.id;
   return `<div class="tl-card" onclick="toggleTlContent('${item.id}','${uid}')" style="border-left:3px solid ${borderC};">
