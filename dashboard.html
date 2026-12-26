@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>Ombre Brain</title>
-<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,600;1,400&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,600;1,400&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
 :root {
   --bg: #F6F4EE;
@@ -931,7 +932,7 @@ body {
 // ============================
 const I18N = {
   zh: {
-    search_placeholder:"搜索记忆…", loading:"加载中…",
+    search_placeholder:"搜索记忆…", loading:"加载中…", tl_more:"再往前翻",
     nav_buckets:"记忆桶", nav_calendar:"日历", nav_timeline:"时间线", nav_vault:"保险箱", nav_more:"更多",
     cat_all:"全部", cat_pinned:"📌 钉选", cat_dynamic:"💭 动态", cat_feel:"🫧 感受",
     cat_note:"📝 笔记", cat_i:"🪞 自我", cat_tides:"🌊 云雨", cat_wander:"🌙 漫步", cat_archived:"📦 归档",
@@ -966,7 +967,7 @@ const I18N = {
     months:["一月","二月","三月","四月","五月","六月","七月","八月","九月","十月","十一月","十二月"],
   },
   en: {
-    search_placeholder:"Search memories…", loading:"Loading…",
+    search_placeholder:"Search memories…", loading:"Loading…", tl_more:"Load older",
     nav_buckets:"Buckets", nav_calendar:"Calendar", nav_timeline:"Timeline", nav_vault:"Vault", nav_more:"More",
     cat_all:"All", cat_pinned:"📌 Pinned", cat_dynamic:"💭 Dynamic", cat_feel:"🫧 Feel",
     cat_note:"📝 Notes", cat_i:"🪞 Self", cat_tides:"🌊 Tides", cat_wander:"🌙 Wander", cat_archived:"📦 Archived",
@@ -1233,10 +1234,27 @@ function fmtTime(iso){
 
 function esc(s){ if(!s) return ''; const d=document.createElement('div'); d.textContent=s; return d.innerHTML; }
 
+const BUCKET_PAGE=80;
+let bucketObserver=null;
+// Draw one page of cards at a time; the next page is added when its end scrolls near.
 function renderBuckets(bk){
   const list=document.getElementById('bucket-list');
+  if(bucketObserver){ bucketObserver.disconnect(); bucketObserver=null; }
   if(!bk.length){ list.innerHTML=`<div class="empty-state">${t('empty_buckets')}</div>`; return; }
-  list.innerHTML=bk.map(b=>`
+  list.innerHTML='';
+  let shown=0;
+  const addPage=()=>{
+    list.insertAdjacentHTML('beforeend',bk.slice(shown,shown+BUCKET_PAGE).map(bucketCard).join(''));
+    shown+=BUCKET_PAGE;
+    if(bucketObserver) bucketObserver.disconnect();
+    if(shown<bk.length) bucketObserver.observe(list.lastElementChild);
+  };
+  bucketObserver=new IntersectionObserver(es=>{ if(es.some(e=>e.isIntersecting)) addPage(); },{rootMargin:'800px'});
+  addPage();
+}
+
+function bucketCard(b){
+  return `
     <div class="bucket-card" data-type="${dataType(b)}" onclick="showDetail('${b.id}')">
       <div class="card-head">
         <span class="card-icon">${typeIcon(b)}</span>
@@ -1250,7 +1268,7 @@ function renderBuckets(bk){
         <span class="card-score">${b.score.toFixed(1)}</span>
       </div>
     </div>
-  `).join('');
+  `;
 }
 
 // Search
@@ -1395,11 +1413,13 @@ async function showCalDay(ds){
 // ============================
 // Timeline
 // ============================
-async function loadTimeline(){
+const TL_PAGE=60;
+async function loadTimeline(limit=TL_PAGE){
   const list=document.getElementById('timeline-list');
-  list.innerHTML='<div class="loading">'+t('loading')+'</div>';
+  if(limit===TL_PAGE) list.innerHTML='<div class="loading">'+t('loading')+'</div>';
   try{
-    const r=await fetch(BASE+'/api/timeline?limit=200'); const d=await r.json();
+    const r=await fetch(BASE+'/api/timeline?limit='+limit); const d=await r.json();
+    if(!r.ok) throw new Error(d.error||'err');
     let html='';
     const wd=t('weekdays');
     for(const [date,items] of Object.entries(d)){
@@ -1412,6 +1432,8 @@ async function loadTimeline(){
         ${items.map(renderTlItem).join('')}
       </div>`;
     }
+    const count=Object.values(d).reduce((n,items)=>n+items.length,0);
+    if(count>=limit) html+=`<div class="loading" style="cursor:pointer;" onclick="this.textContent=t('loading');loadTimeline(${limit+TL_PAGE*2})">${t('tl_more')}</div>`;
     list.innerHTML=html||'<div class="empty-state">—</div>';
   }catch(e){ list.innerHTML='<div class="loading">'+e.message+'</div>'; }
 }
