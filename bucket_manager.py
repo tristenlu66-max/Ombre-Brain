@@ -25,6 +25,7 @@
 # 被谁依赖：server.py, decay_engine.py
 # ============================================================
 
+import copy
 import os
 import math
 import logging
@@ -60,6 +61,9 @@ class BucketManager:
         self.feel_dir = os.path.join(self.base_dir, "feel")
         self.note_dir = os.path.join(self.base_dir, "note")  # Tristen's companion notes / 鸿湍的笔记
         self.self_dir = os.path.join(self.base_dir, "self")  # AI self-cognition (I tool) / 自我认知桶
+        # path -> ((mtime_ns, size), metadata, content), see _load_bucket
+        # 解析缓存：桶文件没改过就不重复解析
+        self._parse_cache: dict[str, tuple] = {}
         self.fuzzy_threshold = config.get("matching", {}).get("fuzzy_threshold", 50)
         self.max_results = config.get("matching", {}).get("max_results", 5)
 
@@ -770,6 +774,13 @@ class BucketManager:
                     if bucket:
                         buckets.append(bucket)
 
+        # Forget files that were moved or deleted / 清掉已移走或删除的文件
+        if include_archive:
+            live = {b["path"] for b in buckets}
+            for path in list(self._parse_cache):
+                if path not in live:
+                    self._parse_cache.pop(path, None)
+
         return buckets
 
     # ---------------------------------------------------------
@@ -896,11 +907,27 @@ class BucketManager:
         解析 Markdown 文件，返回桶的结构化数据。
         """
         try:
-            post = frontmatter.load(file_path)
+            # Parsing YAML is the expensive part, so reuse the parsed result while
+            # the file's mtime and size are unchanged. Stat before reading: a write
+            # in between then only causes one extra re-parse, never a stale hit.
+            # 文件没变就复用上次的解析结果；任何写入都会改 mtime，自动失效。
+            stat = os.stat(file_path)
+            stamp = (stat.st_mtime_ns, stat.st_size)
+            cached = self._parse_cache.get(file_path)
+            if cached is None or cached[0] != stamp:
+                post = frontmatter.load(file_path)
+                cached = (stamp, dict(post.metadata), post.content)
+                self._parse_cache[file_path] = cached
+            _, metadata, content = cached
             return {
-                "id": post.get("id", Path(file_path).stem),
-                "metadata": dict(post.metadata),
-                "content": post.content,
+                "id": metadata.get("id", Path(file_path).stem),
+                # Callers may edit the metadata, so never hand out the cached one.
+                # 调用方可能会改 metadata，所以每次给一份拷贝。
+                "metadata": {
+                    k: copy.deepcopy(v) if isinstance(v, (list, dict)) else v
+                    for k, v in metadata.items()
+                },
+                "content": content,
                 "path": file_path,
             }
         except Exception as e:

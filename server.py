@@ -164,6 +164,7 @@ if __name__ == "__main__":
         import threading
         import uvicorn
         from starlette.middleware.cors import CORSMiddleware
+        from panel_gzip import PanelGZipMiddleware
 
         # --- Keepalive loop: ping /health every 60s ---
         async def _keepalive_loop():
@@ -199,6 +200,7 @@ if __name__ == "__main__":
             expose_headers=["*"],
         )
         logger.info("CORS middleware enabled")
+        _app.add_middleware(PanelGZipMiddleware)
         uvicorn.run(_app, host="0.0.0.0", port=OMBRE_PORT)
     else:
         mcp.run(transport=transport)
