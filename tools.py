@@ -24,6 +24,7 @@ from todos import TodoStore
 from debts import DebtStore
 from decay_engine import BOTTLE_DOMAIN
 import pinned_surfacing as _ps
+import surfacing_seats as _seats
 
 logger = logging.getLogger("ombre_brain")
 
@@ -324,7 +325,7 @@ async def breath(
     until: str = "",
     bucket_id: str = "",
 ) -> str:
-    """检索/浮现记忆。不传query或传空=自动浮现(L1全出;48h内新钉必出;L2看最近两天有没有提到它;末尾附最近两天桶目录),有query=关键词检索(钉选桶也搜,标📌)。脱水API坏了用原文节选顶上并在顶部警告。传bucket_id或把12位hex桶ID放进query时走精确检索,跳过模糊/向量/随机召回。max_tokens控制返回总token上限(默认12000)。domain逗号分隔,valence/arousal 0~1(-1忽略)。max_results控制返回数量上限(默认20,最大50)。importance_min>=1时按重要度批量拉取(不走语义搜索,按importance降序返回最多20条)。since/until用ISO日期(如2026-06-01)开时间窗,语法同raw_search:空query+时间窗=窗口内桶按created_at正序(叙事顺序,wander桶排除,钉选不豁免);query+时间窗=窗口内检索。until含当天;只给一端=从since到现在/从最早到until。"""
+    """检索/浮现记忆。不传query或传空=自动浮现(L1全出;48h内新钉必出;L2看最近两天有没有提到它;今天/昨天/前天各留座位;重要度8以上留3个座轮着出;末尾附最近三天桶目录),有query=关键词检索(钉选桶也搜,标📌)。脱水API坏了用原文节选顶上并在顶部警告。传bucket_id或把12位hex桶ID放进query时走精确检索,跳过模糊/向量/随机召回。max_tokens控制返回总token上限(默认12000)。domain逗号分隔,valence/arousal 0~1(-1忽略)。max_results控制返回数量上限(默认20,最大50)。importance_min>=1时按重要度批量拉取(不走语义搜索,按importance降序返回最多20条)。since/until用ISO日期(如2026-06-01)开时间窗,语法同raw_search:空query+时间窗=窗口内桶按created_at正序(叙事顺序,wander桶排除,钉选不豁免);query+时间窗=窗口内检索。until含当天;只给一端=从since到现在/从最早到until。"""
     # Snapshot BEFORE on_interaction: the overnight attachment climb must be
     # visible, not erased by the act of looking.
     pre = None
@@ -687,8 +688,6 @@ async def _breath_core(
         # 没上来。现在：L1 全出 → 48h 内新钉必出 → L2 看最近两天有没有
         # 提到它的具体词 → 一个轮值座给最久没露脸的 L2 → L3 背景。
         # =============================================================
-        # 注意：本函数下面有一句局部 `from datetime import datetime`，
-        # 这里用 datetime 会 UnboundLocalError，所以 now 交给挑选器自己取。
         pinned_buckets = [b for b in all_buckets if _ps.is_pinned(b["metadata"])]
         try:
             surfacing_plan = _ps.select_pinned(pinned_buckets, all_buckets)
@@ -705,8 +704,7 @@ async def _breath_core(
             f"Pinned plan: {_reason_count} total={len(surfacing_plan)}/{len(pinned_buckets)}"
         )
 
-        pinned_results = []
-        pinned_hit_ids = []  # 刀二: parallel to pinned_results, survives truncation below
+        pinned_cards = []  # (文本, 桶ID, 是不是L1)
         for b, reason in surfacing_plan:
             try:
                 level = _ps.pin_level(b["metadata"])
@@ -743,33 +741,13 @@ async def _breath_core(
                     clean_meta = {k: v for k, v in b["metadata"].items() if k != "tags"}
                     summary = await _render_bucket(strip_wikilinks(b["content"]), clean_meta, raw_limit=800)
 
-                pinned_results.append(f"📌 [{tier}] [bucket_id:{b['id']}] {summary}")
-                pinned_hit_ids.append(b["id"])
+                pinned_cards.append((f"📌 [{tier}] [bucket_id:{b['id']}] {summary}", b["id"], level == 1))
             except Exception as e:
                 logger.warning(f"Failed to render pinned bucket: {e}")
 
-        # Cap pinned token usage: reserve 4000 tokens for recent/dynamic buckets
-        _RECENT_RESERVE = 4000
-        pinned_cap = max_tokens - _RECENT_RESERVE
-        pinned_text = "\n---\n".join(pinned_results) if pinned_results else ""
-        pinned_used = count_tokens_approx(pinned_text) if pinned_text else 0
-
-        if pinned_used > pinned_cap and pinned_results:
-            # Fit within cap in plan order (L1 first). 2026-11-11: 装不下的跳过、
-            # 继续往后看，不再一刀砍尾巴——短的轮值/背景卡还有机会挤进来。
-            truncated = []
-            truncated_ids = []  # 刀二: only truly returned buckets count as hits
-            used = 0
-            for pr, pid in zip(pinned_results, pinned_hit_ids):
-                t = count_tokens_approx(pr)
-                if used + t > pinned_cap:
-                    continue
-                truncated.append(pr)
-                truncated_ids.append(pid)
-                used += t
-            pinned_results = truncated
-            pinned_hit_ids = truncated_ids
-            pinned_used = used
+        # 钉选额度 (2026-12-29)：L1 和 L2/L3 分开算，见 surfacing_seats.py
+        # 刀二: only truly returned buckets count as hits
+        pinned_results, pinned_hit_ids, pinned_used = _seats.fit_pinned(pinned_cards, max_tokens)
 
         token_budget = max_tokens - pinned_used
 
@@ -785,38 +763,11 @@ async def _breath_core(
             and BOTTLE_DOMAIN not in (b["metadata"].get("domain") or [])
         ]
 
-        # Recent-first priority: buckets created within last 15 hours get priority
-        import time as _time
-        from datetime import datetime, timezone
-        now = _time.time()
-        recent_new = []
-        rest_pool = []
-
-        def _age_hours(b):
-            """Return age in hours for a bucket, or None if unparseable."""
-            created_str = b["metadata"].get("created", "")
-            try:
-                if "T" in str(created_str):
-                    ct = datetime.fromisoformat(str(created_str).replace("Z", "+00:00"))
-                    # If the timestamp has no timezone info (naive), assume UTC
-                    if ct.tzinfo is None:
-                        ct = ct.replace(tzinfo=timezone.utc)
-                    return (datetime.now(timezone.utc) - ct).total_seconds() / 3600
-            except Exception:
-                pass
-            return None
-
-        for b in unresolved:
-            age = _age_hours(b)
-            if age is not None and age < 15:
-                recent_new.append(b)
-            else:
-                rest_pool.append(b)
-
-        # Also surface recent note buckets (within 15h window)
-        # Notes are excluded from the main unresolved pool to avoid
-        # polluting the decay-scored rest_pool, but recent ones should
-        # be visible alongside other fresh buckets.
+        # =============================================================
+        # 座位 (2026-12-29)，规则和由来见 surfacing_seats.py
+        # 最近三天 → 要紧的事 → 剩下的按权重浮现
+        # =============================================================
+        # 笔记不进普通浮现池，但最近三天写的要和别的新桶一起看得见
         recent_notes = [
             b for b in all_buckets
             if b["metadata"].get("type") == "note"
@@ -824,62 +775,88 @@ async def _breath_core(
             and not b["metadata"].get("pinned", False)
             and not b["metadata"].get("digested", False)
         ]
-        for b in recent_notes:
-            age = _age_hours(b)
-            if age is not None and age < 15:
-                recent_new.append(b)
-
-        # 新的在前：预算不够时先保住最新的那只
-        recent_new.sort(key=lambda b: str(b["metadata"].get("created", "")), reverse=True)
-        recent_new_ids = {b["id"] for b in recent_new}
+        recent = _seats.pick_recent(unresolved + recent_notes)
+        recent_ids = {b["id"] for b, _ in recent}
+        important = _seats.pick_important(
+            unresolved, exclude=recent_ids,
+            seats=min(_seats.IMPORTANT_SEATS, max_results // 4),
+        )
+        important_ids = {b["id"] for b in important}
+        rest_pool = [
+            b for b in unresolved
+            if b["id"] not in recent_ids and b["id"] not in important_ids
+        ]
 
         logger.info(
-            f"Breath recent debug: unresolved={len(unresolved)}, "
-            f"recent_new={len(recent_new)}, rest_pool={len(rest_pool)}, "
-            f"recent_note_candidates={len(recent_notes)}, "
-            f"token_budget={token_budget}, pinned_used={pinned_used}, "
-            f"recent_ids={[b['id'][:8] for b in recent_new]}"
+            f"Breath seats: unresolved={len(unresolved)}, recent={len(recent)}, "
+            f"important={[b['id'][:8] for b in important]}, rest_pool={len(rest_pool)}, "
+            f"token_budget={token_budget}, pinned_used={pinned_used}"
         )
 
-        scored = sorted(rest_pool, key=lambda b: _decay_engine.calculate_score(b["metadata"]), reverse=True)
-
-        # Assemble candidates: recent-first, then by score
-        candidates = recent_new + scored
-        n_priority = len(recent_new)
-        if len(candidates) > n_priority:
-            rest = candidates[n_priority:]
-            if len(rest) > 1:
-                top1 = [rest[0]]
-                pool = rest[1:min(20, len(rest))]
-                random.shuffle(pool)
-                rest = top1 + pool + rest[min(20, len(rest)):]
-            candidates = candidates[:n_priority] + rest
-        # Hard cap: never surface more than max_results buckets
-        candidates = candidates[:max_results]
-
-        dynamic_results = []
         dynamic_hit_ids = []  # 刀二
-        for b in candidates:
-            if token_budget <= 0:
-                break
+
+        async def _seat(b, label, budget, card_limit=None):
+            """渲染一只桶；装得下返回 (文本, token)，装不下或渲染失败返回 None。"""
             try:
                 clean_meta = {k: v for k, v in b["metadata"].items() if k != "tags"}
                 summary = await _render_bucket(strip_wikilinks(b["content"]), clean_meta)
-                summary_tokens = count_tokens_approx(summary)
-                if summary_tokens > token_budget:
+                if card_limit:
+                    summary = _seats.trim_to_tokens(summary, card_limit)
+                t = count_tokens_approx(summary)
+                if t > budget:
                     # 2026-11-11: 一只太长不代表后面的短桶也装不下
-                    continue
-                score = _decay_engine.calculate_score(b["metadata"])
-                is_recent = b["id"] in recent_new_ids
-                tag = "🕐 最近" if is_recent else f"权重:{score:.2f}"
-                dynamic_results.append(f"[{tag}] [bucket_id:{b['id']}] {summary}")
-                dynamic_hit_ids.append(b["id"])
-                token_budget -= summary_tokens
+                    return None
+                return f"[{label}] [bucket_id:{b['id']}] {summary}", t
             except Exception as e:
-                logger.warning(f"Failed to dehydrate surfaced bucket / 浮现脱水失败: {e}")
-                continue
+                logger.warning(f"Failed to render surfaced bucket / 浮现渲染失败: {e}")
+                return None
 
-        if not pinned_results and not dynamic_results:
+        # 要紧的事先坐（额度封顶），剩多少全给最近三天
+        important_results = []
+        important_budget = int(token_budget * _seats.IMPORTANT_SHARE)
+        for b in important:
+            if important_budget < _seats.MIN_SEAT_TOKENS:
+                break
+            got = await _seat(
+                b, f"重要:{_seats.importance_of(b['metadata'])}",
+                important_budget, _seats.IMPORTANT_CARD_TOKENS,
+            )
+            if got:
+                important_results.append(got[0])
+                dynamic_hit_ids.append(b["id"])
+                important_budget -= got[1]
+                token_budget -= got[1]
+
+        recent_results = []
+        for b, day in recent:
+            if token_budget < _seats.MIN_SEAT_TOKENS or len(recent_results) + len(important_results) >= max_results:
+                break
+            got = await _seat(b, f"🕐 {day}", token_budget, _seats.RECENT_CARD_TOKENS)
+            if got:
+                recent_results.append(got[0])
+                dynamic_hit_ids.append(b["id"])
+                token_budget -= got[1]
+
+        # 剩下的预算：权重第一名固定，二到二十名洗牌
+        rest = sorted(rest_pool, key=lambda b: _decay_engine.calculate_score(b["metadata"]), reverse=True)
+        if len(rest) > 2:
+            pool = rest[1:20]
+            random.shuffle(pool)
+            rest = rest[:1] + pool + rest[20:]
+        rest = rest[:max(0, max_results - len(recent_results) - len(important_results))]
+
+        dynamic_results = []
+        for b in rest:
+            if token_budget < _seats.MIN_SEAT_TOKENS:
+                break
+            score = _decay_engine.calculate_score(b["metadata"])
+            got = await _seat(b, f"权重:{score:.2f}", token_budget)
+            if got:
+                dynamic_results.append(got[0])
+                dynamic_hit_ids.append(b["id"])
+                token_budget -= got[1]
+
+        if not (pinned_results or recent_results or important_results or dynamic_results):
             return "权重池平静，没有需要处理的记忆。"
 
         # =============================================================
@@ -920,24 +897,28 @@ async def _breath_core(
             parts.append("=== 核心准则 ===\n" + "\n---\n".join(pinned_results))
         if bottle_results:
             parts.append("=== 奶瓶 ===\n" + "\n---\n".join(bottle_results))
+        if recent_results:
+            parts.append("=== 最近三天 ===\n" + "\n---\n".join(recent_results))
+        if important_results:
+            parts.append("=== 要紧的事 ===\n" + "\n---\n".join(important_results))
         if dynamic_results:
             parts.append("=== 浮现记忆 ===\n" + "\n---\n".join(dynamic_results))
 
         # =============================================================
-        # 最近两天目录 (2026-11-11)
+        # 最近三天目录 (2026-11-11；12-29 从两天放宽到三天，和座位对齐)
         # 11/6 漏了五月五号那只桶之后立过一条规矩（953c67d779be）：
         # 新窗口先按日子翻最近两天。规矩靠记性，记性会漏；写进代码里。
         # 只列标题和 ID，不展开——要细看就拿 ID 去 breath。
         # =============================================================
         try:
             shown = set(pinned_hit_ids) | set(dynamic_hit_ids)
-            index_lines = _recent_index_lines(all_buckets, shown, hours=48, limit=30)
+            index_lines = _recent_index_lines(all_buckets, shown, hours=72, limit=30)
             if index_lines:
                 parts.append(
-                    "=== 最近两天（没展开的，SGT） ===\n" + "\n".join(index_lines)
+                    "=== 最近三天（没展开的，SGT） ===\n" + "\n".join(index_lines)
                 )
         except Exception as e:
-            logger.warning(f"Recent index failed / 最近两天目录失败: {e}")
+            logger.warning(f"Recent index failed / 最近三天目录失败: {e}")
 
         # --- Auto-attach recent I (self-cognition) entries ---
         try:

@@ -2,7 +2,7 @@
 
 第一组是纯函数：pinned_surfacing.select_pinned。
 第二组把 tools.breath 整个跑起来，脱水器换成一个 402 的假货，
-确认：钉选桶搜得到、脱水坏了桶照样浮上来、顶上挂警告、末尾有最近两天目录。
+确认：钉选桶搜得到、脱水坏了桶照样浮上来、顶上挂警告、末尾有最近三天目录。
 """
 
 import random
@@ -282,6 +282,6 @@ async def test_recent_index_lists_unshown_buckets(live_tools):
             domain=["恋爱"], valence=0.5, arousal=0.3, name=f"最近第{i}只",
         ))
     out = await tools.breath(max_tokens=1500)
-    assert "=== 最近两天" in out
+    assert "=== 最近三天（没展开的" in out
     for bid in ids:
         assert bid in out
