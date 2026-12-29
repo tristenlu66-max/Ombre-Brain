@@ -23,13 +23,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from pinned_surfacing import is_wander, parse_ts
 from utils import count_tokens_approx
 
-SGT_OFFSET = timedelta(hours=8)
-DAY_STARTS_AT = timedelta(hours=5)   # 凌晨五点才算新的一天：夜里一点说的话还是「昨晚」
 RECENT_DAYS = 3
 DAY_LABELS = ("今天", "昨天", "前天")
 
@@ -91,12 +89,12 @@ def fit_pinned(cards: list[tuple[str, str, bool]], max_tokens: int) -> tuple[lis
 
 
 def days_ago(meta: dict, now: datetime) -> int | None:
-    """0=今天 1=昨天 2=前天，按新加坡时间、凌晨五点换日。now 是 naive UTC。"""
+    """0=今天 1=昨天 2=前天，按 brain 自己的时区（UTC）换日，
+    也就是新加坡早上八点：夜里一点说的话还算前一天。now 是 naive UTC。"""
     dt = parse_ts(meta.get("created"))
     if dt is None:
         return None
-    shift = SGT_OFFSET - DAY_STARTS_AT
-    return max(0, ((now + shift).date() - (dt + shift).date()).days)
+    return max(0, (now.date() - dt.date()).days)
 
 
 def pick_recent(buckets: list[dict], now: datetime | None = None) -> list[tuple[dict, str]]:

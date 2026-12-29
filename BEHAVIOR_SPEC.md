@@ -59,7 +59,7 @@ breath(query="", max_tokens=10000, domain="", valence=-1, arousal=-1, max_result
 9. 截断到 `max_results` 条
 10. 对每个桶调用 `dehydrator.dehydrate(strip_wikilinks(content), clean_meta)` 压缩摘要
 11. 按 `max_tokens` 预算截断输出
-12. 座位（2026-12-29，`surfacing_seats.py`）：L1 钉选最多占 65%，L2/L3 钉选合计最多 10%；剩下的先给重要度 8 以上留 3 个座（最久没露面的先坐），再给今天/昨天/前天轮流入座（新加坡时间，凌晨五点换日），最后才按权重浮现
+12. 座位（2026-12-29，`surfacing_seats.py`）：L1 钉选最多占 65%，L2/L3 钉选合计最多 10%；剩下的先给重要度 8 以上留 3 个座（最久没露面的先坐），再给今天/昨天/前天轮流入座（按 brain 的 UTC 换日，即新加坡早上八点），最后才按权重浮现
 
 **返回结果**：
 - 无记忆时：`"权重池平静，没有需要处理的记忆。"`

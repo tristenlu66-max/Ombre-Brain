@@ -1,7 +1,7 @@
 """默认 breath 的座位：最近三天、要紧的事、钉选额度 (2026-12-29)。"""
 
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import frontmatter
@@ -23,11 +23,11 @@ def _b(bid, created=NOW, importance=5, **meta):
     }}
 
 
-def test_day_turns_over_at_5am_singapore():
+def test_day_turns_over_with_brain_utc_clock():
     one_am = datetime(2026, 12, 27, 17, 14)            # 新加坡 12/28 01:14
     assert seats.days_ago({"created": one_am.isoformat()}, NOW) == 2      # 算 12/27
-    six_am = datetime(2026, 12, 27, 22, 0)             # 新加坡 12/28 06:00
-    assert seats.days_ago({"created": six_am.isoformat()}, NOW) == 1
+    nine_am = datetime(2026, 12, 28, 1, 0)             # 新加坡 12/28 09:00
+    assert seats.days_ago({"created": nine_am.isoformat()}, NOW) == 1
 
 
 def test_three_days_take_turns_and_newest_sits_first():
@@ -83,11 +83,9 @@ async def _put(bm, name, days=0.0, importance=5, size=300, **kw):
                           domain=["恋爱"], name=name, **kw)
     path = bm._find_bucket_file(bid)
     post = frontmatter.load(path)
-    # 用正午附近的时间，免得测试跑在换日点上
-    now = datetime.utcnow()
-    logical = (now + timedelta(hours=3)).date() - timedelta(days=int(days))
     if days:
-        post["created"] = datetime(logical.year, logical.month, logical.day, 4).isoformat()
+        day = datetime.now(timezone.utc).date() - timedelta(days=int(days))
+        post["created"] = f"{day.isoformat()}T12:00:00"
     with open(path, "w", encoding="utf-8") as f:
         f.write(frontmatter.dumps(post))
     return bid
