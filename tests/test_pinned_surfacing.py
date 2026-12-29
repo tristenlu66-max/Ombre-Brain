@@ -194,6 +194,8 @@ class _FakeDecay:
     def calculate_score(self, meta):
         return 999.0 if meta.get("pinned") else 1.0
 
+    surfacing_score = calculate_score
+
 
 class _FakeDesire:
     async def ensure_started(self):

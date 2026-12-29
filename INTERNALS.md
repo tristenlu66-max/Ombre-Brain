@@ -44,13 +44,14 @@
   - 新鲜度加成：`1.0 + e^(-t/36h)`，刚存入 ×2.0，~36h 半衰，72h 后 ≈×1.0
   - 高唤醒度(arousal>0.7)且未解决 → ×1.5 紧迫度加成
   - resolved → ×0.05 沉底；resolved+digested → ×0.02 加速淡化
-- **自动归档**：score 低于阈值(0.3) → 移入 archive
+- **两只钟**（2026-12-30）：归档看 `calculate_score`，days = 距上次翻到的天数；普通浮现排序看 `surfacing_score`，days = 距事情发生（created）的天数，activation_count 最多算 10
+- **重要的忘得慢**：importance≥8 的 λ 减半；importance≥9 不自动归档
+- **自动归档**：score 低于阈值(0.3) → 移入 archive；关键词检索仍能搜到，标 🗄️，排名 ×0.8
 - **自动结案**：importance≤4 且 >30天 → 自动 resolved
 - **永不衰减**：permanent / pinned / protected / feel
 
 **记忆间交互**
 - **智能合并**：新记忆与相似桶（score>75）自动 LLM 合并，valence/arousal 取均值，tags/domain 并集
-- **时间涟漪**：touch 一个桶时，±48h 内创建的桶 activation_count +0.3（上限 5 桶/次）
 - **向量相似网络**：embedding 余弦相似度 >0.5 建边
 - **Feel 结晶化**：≥3 条相似 feel（相似度>0.7）→ 提示升级为钉选准则
 
@@ -285,7 +286,6 @@
 | `60.0s` | `dehydrator.py` | OpenAI 客户端 timeout |
 | `30.0s` | `embedding_engine.py` | Embedding API timeout |
 | `60s` | `server.py` keepalive | 保活 ping 间隔 |
-| `48.0h` | `bucket_manager.py` touch | 时间涟漪窗口 ±48h |
 | `2s` | `backfill_embeddings.py` | 批次间等待 |
 
 ### 3.6 随机浮现

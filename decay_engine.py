@@ -40,6 +40,20 @@ BOTTLE_DOMAIN = "奶瓶"
 # feel 桶那样一刀切成固定值、把奶瓶之间的先后全抹平。
 BOTTLE_FLOOR = 8.0
 
+# 两只钟 (2026-12-30)
+#
+# 以前「这件事多久了」和「我多久没翻它了」是同一个日期 last_active。
+# 搜到一次五月的桶，它就被当成今天的新事，次数还没有上限，越翻越靠前。
+# 现在拆开：
+#   surfacing_score  谁先浮上来，看 created，翻的次数封顶
+#   calculate_score  要不要归档，看 last_active，常翻的老桶不会丢
+SURFACING_ACTIVATION_CAP = 10
+
+# 重要的忘得慢：8 以上衰减放慢一半，9 以上不自动归档
+SLOW_DECAY_IMPORTANCE = 8
+SLOW_DECAY_FACTOR = 0.5
+NEVER_ARCHIVE_IMPORTANCE = 9
+
 
 class DecayEngine:
     """
@@ -132,6 +146,10 @@ class DecayEngine:
         importance = max(1, min(10, int(metadata.get("importance", 5))))
         activation_count = max(1.0, float(metadata.get("activation_count", 1)))
 
+        decay_lambda = self.decay_lambda
+        if importance >= SLOW_DECAY_IMPORTANCE:
+            decay_lambda *= SLOW_DECAY_FACTOR
+
         # --- Days since last activation ---
         last_active_str = metadata.get("last_active", metadata.get("created", ""))
         try:
@@ -182,7 +200,7 @@ class DecayEngine:
         base_score = (
             importance
             * (1.0 if is_bottle else activation_count ** 0.3)
-            * math.exp(-self.decay_lambda * days_since)
+            * math.exp(-decay_lambda * days_since)
             * combined_weight
         )
 
@@ -205,6 +223,21 @@ class DecayEngine:
         if is_bottle:
             final = max(final, BOTTLE_FLOOR)
         return round(final, 4)
+
+    def surfacing_score(self, metadata: dict) -> float:
+        """
+        普通浮现用的排序分：同一条公式，但时间从事情发生那天算起，
+        翻过的次数最多算十次。归档和面板仍用 calculate_score。
+        """
+        if not isinstance(metadata, dict):
+            return 0.0
+        meta = dict(metadata)
+        if meta.get("created"):
+            meta["last_active"] = meta["created"]
+        meta["activation_count"] = min(
+            SURFACING_ACTIVATION_CAP, float(meta.get("activation_count", 1) or 1)
+        )
+        return self.calculate_score(meta)
 
     # ---------------------------------------------------------
     # Execute one decay cycle
@@ -282,6 +315,10 @@ class DecayEngine:
 
             # --- Below threshold → archive (simulate forgetting) ---
             # --- 低于阈值 → 归档（模拟遗忘）---
+            # 9 以上不自动归档 (2026-12-30)
+            if int(meta.get("importance", 5)) >= NEVER_ARCHIVE_IMPORTANCE:
+                continue
+
             if score < self.threshold:
                 try:
                     success = await self.bucket_mgr.archive(bucket["id"])

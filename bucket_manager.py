@@ -41,6 +41,9 @@ from utils import generate_bucket_id, sanitize_name, safe_path, now_iso
 
 logger = logging.getLogger("ombre_brain.bucket")
 
+# 搜索时归档桶照样能出，排名打个八折，让活着的桶先
+ARCHIVED_RANK_FACTOR = 0.8
+
 
 class BucketManager:
     """
@@ -455,9 +458,9 @@ class BucketManager:
     async def touch(self, bucket_id: str) -> None:
         """
         Update a bucket's last activation time and count.
-        Also triggers time ripple: nearby memories get a slight activation boost.
         更新桶的最后激活时间和激活次数。
-        同时触发时间涟漪：时间上相邻的记忆轻微唤醒。
+        2026-12-30：时间涟漪删掉了。它给「时间相邻」的五只桶加分，实际按
+        文件夹顺序取前五只，总是同几只；最近的事现在有自己的座位。
         """
         file_path = self._find_bucket_file(bucket_id)
         if not file_path:
@@ -470,11 +473,6 @@ class BucketManager:
 
             with open(file_path, "w", encoding="utf-8") as f:
                 f.write(frontmatter.dumps(post))
-
-            # --- Time ripple: boost nearby memories within ±48h ---
-            # --- 时间涟漪：±48小时内的记忆轻微唤醒 ---
-            current_time = datetime.fromisoformat(str(post.get("created", post.get("last_active", ""))))
-            await self._time_ripple(bucket_id, current_time)
         except Exception as e:
             logger.warning(f"Failed to touch bucket / 触碰桶失败: {bucket_id}: {e}")
 
@@ -504,52 +502,6 @@ class BucketManager:
             except Exception as e:
                 logger.debug(f"record_hits silent fail / 命中回写静默失败: {bucket_id}: {e}")
 
-    async def _time_ripple(self, source_id: str, reference_time: datetime, hours: float = 48.0) -> None:
-        """
-        Slightly boost activation_count of buckets created/activated near the reference time.
-        轻微提升时间相邻桶的激活次数（+0.3），不改 last_active 避免递归唤醒。
-        Max 5 buckets rippled per touch to bound I/O.
-        """
-        try:
-            all_buckets = await self.list_all(include_archive=False)
-        except Exception:
-            return
-
-        rippled = 0
-        max_ripple = 5
-        for bucket in all_buckets:
-            if rippled >= max_ripple:
-                break
-            if bucket["id"] == source_id:
-                continue
-            meta = bucket.get("metadata", {})
-            # Skip pinned/permanent/feel
-            if meta.get("pinned") or meta.get("protected") or meta.get("type") in ("permanent", "feel"):
-                continue
-
-            created_str = meta.get("created", meta.get("last_active", ""))
-            try:
-                created = datetime.fromisoformat(str(created_str))
-                delta_hours = abs((reference_time - created).total_seconds()) / 3600
-            except (ValueError, TypeError):
-                continue
-
-            if delta_hours <= hours:
-                # Boost activation_count by 0.3 (fractional), don't change last_active
-                file_path = self._find_bucket_file(bucket["id"])
-                if not file_path:
-                    continue
-                try:
-                    post = frontmatter.load(file_path)
-                    current_count = post.get("activation_count", 1)
-                    # Store as float for fractional increments; calculate_score handles it
-                    post["activation_count"] = round(current_count + 0.3, 1)
-                    with open(file_path, "w", encoding="utf-8") as f:
-                        f.write(frontmatter.dumps(post))
-                    rippled += 1
-                except Exception:
-                    continue
-
     # ---------------------------------------------------------
     # Multi-dimensional search (core feature)
     # 多维搜索（核心功能）
@@ -574,6 +526,7 @@ class BucketManager:
         domain_filter: list[str] = None,
         query_valence: float = None,
         query_arousal: float = None,
+        include_archive: bool = False,
     ) -> list[dict]:
         """
         Multi-dimensional indexed search for memory buckets.
@@ -581,12 +534,13 @@ class BucketManager:
 
         domain_filter: pre-filter by domain (None = search all)
         query_valence/arousal: emotion coordinates for resonance scoring
+        include_archive: 归档桶也搜，排序上让活着的桶先
         """
         if not query or not query.strip():
             return []
 
         limit = limit or self.max_results
-        all_buckets = await self.list_all(include_archive=False)
+        all_buckets = await self.list_all(include_archive=include_archive)
 
         if not all_buckets:
             return []
@@ -613,7 +567,11 @@ class BucketManager:
                 vector_results = await self.embedding_engine.search_similar(query, top_k=50)
                 if vector_results:
                     vector_ids = {bid for bid, _ in vector_results}
-                    emb_candidates = [b for b in candidates if b["id"] in vector_ids]
+                    # 字面上就写着这个词的桶不许被预筛掉：向量前 50 名装不下所有桶
+                    emb_candidates = [
+                        b for b in candidates
+                        if b["id"] in vector_ids or self._mentions(query, b)
+                    ]
                     if emb_candidates:  # only replace if there's non-empty overlap
                         candidates = emb_candidates
                     # else: keep original candidates as fallback
@@ -660,6 +618,8 @@ class BucketManager:
                     # 已解决的桶仅在排序时降权
                     if meta.get("resolved", False):
                         normalized *= 0.3
+                    if meta.get("type") == "archived":
+                        normalized *= ARCHIVED_RANK_FACTOR
                     bucket["score"] = round(normalized, 2)
                     scored.append(bucket)
             except Exception as e:
@@ -671,6 +631,17 @@ class BucketManager:
 
         scored.sort(key=lambda x: x["score"], reverse=True)
         return scored[:limit]
+
+    @staticmethod
+    def _mentions(query: str, bucket: dict) -> bool:
+        """标题、标签或正文里原样出现了 query。"""
+        q = query.strip().lower()
+        meta = bucket.get("metadata", {})
+        return (
+            q in str(meta.get("name", "")).lower()
+            or any(q in str(t).lower() for t in meta.get("tags") or [])
+            or q in str(bucket.get("content", "")).lower()
+        )
 
     # ---------------------------------------------------------
     # Topic relevance sub-score:

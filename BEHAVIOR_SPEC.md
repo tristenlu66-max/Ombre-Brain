@@ -24,7 +24,7 @@
 | 模块 | 核心职责 |
 |------|---------|
 | `server.py` | 注册 MCP 工具（`breath/hold/grow/trace/pulse/dream`）；路由 Dashboard HTTP 请求；`_merge_or_create()` 合并逻辑中枢 |
-| `bucket_manager.py` | 桶 CRUD；多维搜索（fuzzy + embedding 双通道）；`touch()` 激活刷新；`_time_ripple()` 时间波纹 |
+| `bucket_manager.py` | 桶 CRUD；多维搜索（fuzzy + embedding 双通道）；`touch()` 激活刷新 |
 | `dehydrator.py` | `analyze()` 自动打标；`merge()` 内容融合；`digest()` 日记拆分；`dehydrate()` 内容压缩 |
 | `embedding_engine.py` | `generate_and_store()` 生成向量并存 SQLite；`search_similar()` 余弦相似度检索 |
 | `decay_engine.py` | `calculate_score()` 衰减分计算；`run_decay_cycle()` 周期扫描归档；后台定时循环 |
@@ -196,7 +196,7 @@ breath(query="实习", domain="成长", valence=0.7, arousal=0.5)
 7. 对每个结果：
    - 记忆重构：若传了 `q_valence`，展示层 valence 做微调：`shift = (q_valence - 0.5) × 0.2`，最大 ±0.1
    - `dehydrator.dehydrate(strip_wikilinks(content), clean_meta)` 压缩摘要
-   - `bucket_mgr.touch(bucket_id)` — 刷新 `last_active` + `activation_count += 1` + 触发 `_time_ripple()`（对 48h 内创建的邻近桶 activation_count + 0.3，最多 5 个桶）
+   - `bucket_mgr.touch(bucket_id)` — 刷新 `last_active` + `activation_count += 1`（归档桶不 touch；时间涟漪已于 2026-12-30 删除）
 8. **随机漂流**：若检索结果 < 3 且 `random.random() < 0.4`，随机从 `decay_score < 2.0` 的旧桶里取 1~3 条，标注 `[surface_type: random]`
 
 **返回结果**：
@@ -311,7 +311,7 @@ trace(bucket_id="abc123", delete=True)
    - `pinned/protected/permanent` → 返回 999.0（永不衰减）
    - `type=="feel"` → 返回 50.0（固定）
 
-5. `score < threshold`（默认 0.3）→ `bucket_mgr.archive(bucket_id)` → `_move_bucket()` 将文件从 `dynamic/` 移动到 `archive/` 目录，更新 frontmatter `type="archived"`
+5. importance≥9 跳过；importance≥8 的 λ 减半（2026-12-30）。`score < threshold`（默认 0.3）→ `bucket_mgr.archive(bucket_id)` → `_move_bucket()` 将文件从 `dynamic/` 移动到 `archive/` 目录，更新 frontmatter `type="archived"`
 
 **返回 stats**：`{"checked": N, "archived": N, "auto_resolved": N, "lowest_score": X}`
 
@@ -518,8 +518,6 @@ Claude 决策: hold / grow / 自动
           │    bucket_mgr.touch(bucket_id)                           │
           │      → last_active = now_iso()                           │
           │      → activation_count += 1                            │
-          │      → _time_ripple(source_id, now, hours=48)           │
-          │        对 48h 内邻近桶 activation_count += 0.3           │
           │                                                           │
           │  被 dream() 消化:                                        │
           │    hold(feel=True, source_bucket=id) →                  │
