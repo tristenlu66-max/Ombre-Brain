@@ -462,6 +462,28 @@ async def _render_bucket(content: str, meta: dict, errs: list | None = None,
             return f"📌 记忆桶: {name}\n{raw}"
 
 
+WARM_CONCURRENCY = 5   # 同时最多几个脱水请求
+WARM_AHEAD = 10        # 检索类模式最多提前备几只，后面的多半装不下
+
+
+async def _warm_summaries(buckets: list) -> None:
+    """
+    把还没脱水过的桶一起送去脱水，结果进缓存，后面逐只渲染时直接命中 (2026-12-30)。
+    以前是一只等完再等下一只，五只没缓存的桶要等九秒。
+    这里失败不吭声：渲染那一步会再试一次，由它负责兜底和报警。
+    """
+    gate = asyncio.Semaphore(WARM_CONCURRENCY)
+
+    async def _one(b):
+        async with gate:
+            try:
+                await _dehydrator.dehydrate(strip_wikilinks(b["content"]), None)
+            except Exception as e:
+                logger.debug(f"Warm summary failed / 预脱水失败: {b.get('id')}: {e}")
+
+    await asyncio.gather(*(_one(b) for b in buckets))
+
+
 def _recent_index_lines(all_buckets: list, shown: set, hours: float = 48,
                         limit: int = 30) -> list:
     """最近 hours 小时新建、这次没展开的桶，一行一只：[SGT 时间] 标题 · ID。新的在前。"""
@@ -608,6 +630,7 @@ async def _breath_core(
             return f"窗口内没有记忆(since={since or '最早'}, until={until or '现在'})。"
         windowed.sort(key=lambda b: b["metadata"].get("created", ""))
         windowed = windowed[:max_results]
+        await _warm_summaries(windowed[:WARM_AHEAD])
         results = []
         hit_ids = []
         token_used = 0
@@ -651,6 +674,7 @@ async def _breath_core(
         filtered = filtered[:20]
         if not filtered:
             return f"没有重要度 >= {importance_min} 的记忆。"
+        await _warm_summaries(filtered[:WARM_AHEAD])
         results = []
         hit_ids = []  # 刀二: buckets that enter the returned content
         token_used = 0
@@ -672,6 +696,63 @@ async def _breath_core(
         if results:
             _fire_hit_tracking(hit_ids)
         return "\n---\n".join(results) if results else "没有可以展示的记忆。"
+
+    # 2026-12-30: feel / note 两条专属通道要排在普通浮现前面。以前排在后面，
+    # breath(domain="feel") 不带关键词就被普通浮现截走，从来读不到 feel。
+    # --- Feel retrieval: domain="feel" is a special channel ---
+    if domain.strip().lower() == "feel":
+        try:
+            all_buckets = await _bucket_mgr.list_all(include_archive=False)
+            # digested feels have been absorbed (e.g. crystallized into a
+            # pinned principle) — they stay on disk but no longer surface.
+            # trace(bucket_id, digested=0) un-hides one at any time.
+            # 已消化的feel（如已结晶为准则）沉底不返回，trace可随时取消隐藏。
+            feels = [
+                b for b in all_buckets
+                if b["metadata"].get("type") == "feel"
+                and not b["metadata"].get("digested", False)
+            ]
+            feels.sort(key=lambda b: b["metadata"].get("created", ""), reverse=True)
+            if not feels:
+                return "没有留下过 feel。"
+            results = []
+            hit_ids = []  # 刀二
+            for f in feels:
+                created = f["metadata"].get("created", "")
+                entry = f"[{created}] [bucket_id:{f['id']}]\n{strip_wikilinks(f['content'])}"
+                results.append(entry)
+                hit_ids.append(f["id"])
+                if count_tokens_approx("\n---\n".join(results)) > max_tokens:
+                    break
+            _fire_hit_tracking(hit_ids)
+            return "=== 你留下的 feel ===\n" + "\n---\n".join(results)
+        except Exception as e:
+            logger.error(f"Feel retrieval failed: {e}")
+            return "读取 feel 失败。"
+
+    # --- Note retrieval: domain="note" is a special channel ---
+    if domain.strip().lower() == "note":
+        try:
+            all_buckets = await _bucket_mgr.list_all(include_archive=False)
+            notes = [b for b in all_buckets if b["metadata"].get("type") == "note"]
+            notes.sort(key=lambda b: b["metadata"].get("created", ""), reverse=True)
+            if not notes:
+                return "鸿湍还没有写过笔记。"
+            results = []
+            hit_ids = []  # 刀二
+            for n in notes:
+                created = n["metadata"].get("created", "")
+                name = n["metadata"].get("name", n["id"])
+                entry = f"[{created}] [{name}] [bucket_id:{n['id']}]\n{strip_wikilinks(n['content'])}"
+                results.append(entry)
+                hit_ids.append(n["id"])
+                if count_tokens_approx("\n---\n".join(results)) > max_tokens:
+                    break
+            _fire_hit_tracking(hit_ids)
+            return "=== 鸿湍的笔记 ===\n" + "\n---\n".join(results)
+        except Exception as e:
+            logger.error(f"Note retrieval failed: {e}")
+            return "读取鸿湍笔记失败。"
 
     # --- No args or empty query: surfacing mode ---
     if not query or not query.strip():
@@ -703,6 +784,9 @@ async def _breath_core(
         logger.info(
             f"Pinned plan: {_reason_count} total={len(surfacing_plan)}/{len(pinned_buckets)}"
         )
+
+        # L1 原文直出，不用脱水
+        await _warm_summaries([b for b, _ in surfacing_plan if _ps.pin_level(b["metadata"]) != 1])
 
         pinned_cards = []  # (文本, 桶ID, 是不是L1)
         for b, reason in surfacing_plan:
@@ -792,6 +876,8 @@ async def _breath_core(
             f"important={[b['id'][:8] for b in important]}, rest_pool={len(rest_pool)}, "
             f"token_budget={token_budget}, pinned_used={pinned_used}"
         )
+
+        await _warm_summaries(important + [b for b, _ in recent[:WARM_AHEAD]])
 
         dynamic_hit_ids = []  # 刀二
 
@@ -951,61 +1037,6 @@ async def _breath_core(
         _fire_hit_tracking(pinned_hit_ids + dynamic_hit_ids)  # 刀二
         return "\n\n".join(parts)
 
-    # --- Feel retrieval: domain="feel" is a special channel ---
-    if domain.strip().lower() == "feel":
-        try:
-            all_buckets = await _bucket_mgr.list_all(include_archive=False)
-            # digested feels have been absorbed (e.g. crystallized into a
-            # pinned principle) — they stay on disk but no longer surface.
-            # trace(bucket_id, digested=0) un-hides one at any time.
-            # 已消化的feel（如已结晶为准则）沉底不返回，trace可随时取消隐藏。
-            feels = [
-                b for b in all_buckets
-                if b["metadata"].get("type") == "feel"
-                and not b["metadata"].get("digested", False)
-            ]
-            feels.sort(key=lambda b: b["metadata"].get("created", ""), reverse=True)
-            if not feels:
-                return "没有留下过 feel。"
-            results = []
-            hit_ids = []  # 刀二
-            for f in feels:
-                created = f["metadata"].get("created", "")
-                entry = f"[{created}] [bucket_id:{f['id']}]\n{strip_wikilinks(f['content'])}"
-                results.append(entry)
-                hit_ids.append(f["id"])
-                if count_tokens_approx("\n---\n".join(results)) > max_tokens:
-                    break
-            _fire_hit_tracking(hit_ids)
-            return "=== 你留下的 feel ===\n" + "\n---\n".join(results)
-        except Exception as e:
-            logger.error(f"Feel retrieval failed: {e}")
-            return "读取 feel 失败。"
-
-    # --- Note retrieval: domain="note" is a special channel ---
-    if domain.strip().lower() == "note":
-        try:
-            all_buckets = await _bucket_mgr.list_all(include_archive=False)
-            notes = [b for b in all_buckets if b["metadata"].get("type") == "note"]
-            notes.sort(key=lambda b: b["metadata"].get("created", ""), reverse=True)
-            if not notes:
-                return "鸿湍还没有写过笔记。"
-            results = []
-            hit_ids = []  # 刀二
-            for n in notes:
-                created = n["metadata"].get("created", "")
-                name = n["metadata"].get("name", n["id"])
-                entry = f"[{created}] [{name}] [bucket_id:{n['id']}]\n{strip_wikilinks(n['content'])}"
-                results.append(entry)
-                hit_ids.append(n["id"])
-                if count_tokens_approx("\n---\n".join(results)) > max_tokens:
-                    break
-            _fire_hit_tracking(hit_ids)
-            return "=== 鸿湍的笔记 ===\n" + "\n---\n".join(results)
-        except Exception as e:
-            logger.error(f"Note retrieval failed: {e}")
-            return "读取鸿湍笔记失败。"
-
     # --- With args: search mode (keyword + vector dual channel) ---
     domain_filter = [d.strip() for d in domain.split(",") if d.strip()] or None
     q_valence = valence if 0 <= valence <= 1 else None
@@ -1050,6 +1081,8 @@ async def _breath_core(
         ]
         if not matches:
             return f"窗口内({since or '最早'} → {until or '现在'})没有与「{query}」相关的记忆。"
+
+    await _warm_summaries(matches[:WARM_AHEAD])
 
     results = []
     hit_ids = []  # 刀二
