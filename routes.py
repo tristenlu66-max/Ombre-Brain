@@ -349,7 +349,7 @@ async def breath_hook(request):
                       and b["metadata"].get("type") not in ("permanent", "feel")
                       and not b["metadata"].get("pinned")
                       and not b["metadata"].get("protected")]
-        scored = sorted(unresolved, key=lambda b: _decay_engine.calculate_score(b["metadata"]), reverse=True)
+        scored = sorted(unresolved, key=lambda b: _decay_engine.surfacing_score(b["metadata"]), reverse=True)
 
         parts = []
         token_budget = 10000

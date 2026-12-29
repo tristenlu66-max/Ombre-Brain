@@ -325,7 +325,7 @@ async def breath(
     until: str = "",
     bucket_id: str = "",
 ) -> str:
-    """检索/浮现记忆。不传query或传空=自动浮现(L1全出;48h内新钉必出;L2看最近两天有没有提到它;今天/昨天/前天各留座位;重要度8以上留3个座轮着出;末尾附最近三天桶目录),有query=关键词检索(钉选桶也搜,标📌)。脱水API坏了用原文节选顶上并在顶部警告。传bucket_id或把12位hex桶ID放进query时走精确检索,跳过模糊/向量/随机召回。max_tokens控制返回总token上限(默认12000)。domain逗号分隔,valence/arousal 0~1(-1忽略)。max_results控制返回数量上限(默认20,最大50)。importance_min>=1时按重要度批量拉取(不走语义搜索,按importance降序返回最多20条)。since/until用ISO日期(如2026-06-01)开时间窗,语法同raw_search:空query+时间窗=窗口内桶按created_at正序(叙事顺序,wander桶排除,钉选不豁免);query+时间窗=窗口内检索。until含当天;只给一端=从since到现在/从最早到until。"""
+    """检索/浮现记忆。不传query或传空=自动浮现(L1全出;48h内新钉必出;L2看最近两天有没有提到它;今天/昨天/前天各留座位;重要度8以上留3个座轮着出;末尾附最近三天桶目录),有query=关键词检索(钉选桶也搜,标📌;归档桶也搜,标🗄️)。脱水API坏了用原文节选顶上并在顶部警告。传bucket_id或把12位hex桶ID放进query时走精确检索,跳过模糊/向量/随机召回。max_tokens控制返回总token上限(默认12000)。domain逗号分隔,valence/arousal 0~1(-1忽略)。max_results控制返回数量上限(默认20,最大50)。importance_min>=1时按重要度批量拉取(不走语义搜索,按importance降序返回最多20条)。since/until用ISO日期(如2026-06-01)开时间窗,语法同raw_search:空query+时间窗=窗口内桶按created_at正序(叙事顺序,wander桶排除,钉选不豁免);query+时间窗=窗口内检索。until含当天;只给一端=从since到现在/从最早到until。"""
     # Snapshot BEFORE on_interaction: the overnight attachment climb must be
     # visible, not erased by the act of looking.
     pre = None
@@ -924,7 +924,7 @@ async def _breath_core(
                 token_budget -= got[1]
 
         # 剩下的预算：权重第一名固定，二到二十名洗牌
-        rest = sorted(rest_pool, key=lambda b: _decay_engine.calculate_score(b["metadata"]), reverse=True)
+        rest = sorted(rest_pool, key=lambda b: _decay_engine.surfacing_score(b["metadata"]), reverse=True)
         if len(rest) > 2:
             pool = rest[1:20]
             random.shuffle(pool)
@@ -935,7 +935,7 @@ async def _breath_core(
         for b in rest:
             if token_budget < _seats.MIN_SEAT_TOKENS:
                 break
-            score = _decay_engine.calculate_score(b["metadata"])
+            score = _decay_engine.surfacing_score(b["metadata"])
             got = await _seat(b, f"权重:{score:.2f}", token_budget)
             if got:
                 dynamic_results.append(got[0])
@@ -1049,6 +1049,7 @@ async def _breath_core(
             domain_filter=domain_filter,
             query_valence=q_valence,
             query_arousal=q_arousal,
+            include_archive=True,
         )
     except Exception as e:
         logger.error(f"Search failed / 检索失败: {e}")
@@ -1105,6 +1106,8 @@ async def _breath_core(
             pin_mark = ""
             if _ps.is_pinned(bucket["metadata"]):
                 pin_mark = f"📌L{_ps.pin_level(bucket['metadata'])} "
+            elif bucket["metadata"].get("type") == "archived":
+                pin_mark = "🗄️归档 "
             else:
                 # 钉选桶不 touch：touch 会改 last_active，钉选桶不走衰减，没意义
                 await _bucket_mgr.touch(bucket["id"])
