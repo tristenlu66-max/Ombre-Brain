@@ -869,6 +869,25 @@ class DesireEngine:
         except Exception as e:
             logger.warning(f"Desire on_bucket failed: {e}")
 
+    def forget_bucket(self, content: str) -> int:
+        """桶沉进海沟时，把念头池里抄自它正文的句子一并清掉，返回清了几条。
+        on_bucket 播种时会抄开头 48 个字，不清的话闪念会挂在 breath 末尾露出来。"""
+        body = " ".join((content or "").split())
+        if not body:
+            return 0
+        thoughts = self.state.get("thoughts", [])
+
+        def copied(t: dict) -> bool:
+            text = " ".join(str(t.get("text", "")).split())
+            # 太短的多半是路由关键词，只有正文就以它开头才算抄来的
+            return bool(text) and (body.startswith(text) or (len(text) >= 12 and text in body))
+
+        kept = [t for t in thoughts if not copied(t)]
+        if len(kept) != len(thoughts):
+            self.state["thoughts"] = kept
+            self._save()
+        return len(thoughts) - len(kept)
+
     # ---------- Claude-side state block / claude 端状态块 ----------
     def state_block(self, pre: dict | None = None) -> str:
         """Human-readable state block appended to breath output (Claude side).
