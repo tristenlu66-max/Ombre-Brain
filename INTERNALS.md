@@ -21,6 +21,7 @@
 - `valence`（事件效价 0~1）、`arousal`（唤醒度 0~1）、`model_valence`（模型独立感受）
 - `importance`（1~10）、`activation_count`（被想起次数）
 - `resolved`（已解决/沉底）、`digested`（已消化/写过 feel）、`pinned`（钉选）
+- 海沟：没有标志位，看文件在不在 `trench/` 目录。`list_all()`、`get()`、`_find_bucket_file()` 默认都不进去；只有面板和导出会开 `include_trench=True`，面板默认不给正文。打开记录写在 `trench_log.jsonl`（和 todos.sqlite 同目录）
 - `created`、`last_active` 时间戳
 
 **四种检索模式**

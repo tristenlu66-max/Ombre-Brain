@@ -64,6 +64,10 @@ class BucketManager:
         self.feel_dir = os.path.join(self.base_dir, "feel")
         self.note_dir = os.path.join(self.base_dir, "note")  # Tristen's companion notes / 鸿湍的笔记
         self.self_dir = os.path.join(self.base_dir, "self")  # AI self-cognition (I tool) / 自我认知桶
+        # 海沟 (2027-01-02)：list_all / get / _find_bucket_file 默认都不进这个目录，
+        # 所以浮现、检索、做梦、漫步、衰减全都碰不到。里面照原样保留
+        # 「类型/主题」的路径，捞回来时原路放回。
+        self.trench_dir = os.path.join(self.base_dir, "trench")
         # path -> ((mtime_ns, size), metadata, content), see _load_bucket
         # 解析缓存：桶文件没改过就不重复解析
         self._parse_cache: dict[str, tuple] = {}
@@ -527,6 +531,7 @@ class BucketManager:
         query_valence: float = None,
         query_arousal: float = None,
         include_archive: bool = False,
+        include_trench: bool = False,
     ) -> list[dict]:
         """
         Multi-dimensional indexed search for memory buckets.
@@ -535,12 +540,15 @@ class BucketManager:
         domain_filter: pre-filter by domain (None = search all)
         query_valence/arousal: emotion coordinates for resonance scoring
         include_archive: 归档桶也搜，排序上让活着的桶先
+        include_trench: 海沟桶也搜。只给面板用，调用方必须自己藏好正文
         """
         if not query or not query.strip():
             return []
 
         limit = limit or self.max_results
-        all_buckets = await self.list_all(include_archive=include_archive)
+        all_buckets = await self.list_all(
+            include_archive=include_archive, include_trench=include_trench,
+        )
 
         if not all_buckets:
             return []
@@ -722,16 +730,20 @@ class BucketManager:
     # List all buckets
     # 列出所有桶
     # ---------------------------------------------------------
-    async def list_all(self, include_archive: bool = False) -> list[dict]:
+    async def list_all(self, include_archive: bool = False,
+                       include_trench: bool = False) -> list[dict]:
         """
         Recursively walk directories (including domain subdirs), list all buckets.
         递归遍历目录（含域子目录），列出所有记忆桶。
+        include_trench 只给面板和导出用；任何会让记忆浮上来的路径都不许开。
         """
         buckets = []
 
         dirs = [self.permanent_dir, self.dynamic_dir, self.feel_dir, self.note_dir, self.self_dir]
         if include_archive:
             dirs.append(self.archive_dir)
+        if include_trench:
+            dirs.append(self.trench_dir)
 
         for dir_path in dirs:
             if not os.path.exists(dir_path):
@@ -770,6 +782,7 @@ class BucketManager:
             "feel_count": 0,
             "note_count": 0,
             "i_count": 0,
+            "trench_count": 0,
             "total_size_kb": 0.0,
             "domains": {},
         }
@@ -798,7 +811,75 @@ class BucketManager:
                         if domain_name != os.path.basename(subdir):
                             stats["domains"][domain_name] = stats["domains"].get(domain_name, 0) + 1
 
+        # 海沟只报数字，不进主题统计
+        for _, _, files in os.walk(self.trench_dir):
+            stats["trench_count"] += sum(f.endswith(".md") for f in files)
+
         return stats
+
+    # ---------------------------------------------------------
+    # 海沟 (2027-01-02)
+    # 在不在海沟只看文件躺在哪个目录，没有标志位会和位置对不上。
+    # ---------------------------------------------------------
+    def _in_trench(self, file_path: str) -> bool:
+        return Path(self.trench_dir) in Path(file_path).parents
+
+    async def get_trench(self, bucket_id: str) -> Optional[dict]:
+        """按 ID 取一只海沟桶；不在海沟返回 None。"""
+        path = self._find_bucket_file(bucket_id, [self.trench_dir])
+        return self._load_bucket(path) if path else None
+
+    async def find_trench(self, query: str) -> list[dict]:
+        """精确检索：只认完整 ID 或完整标题（不分大小写），差一个字都不算。"""
+        q = (query or "").strip().casefold()
+        if not q:
+            return []
+        # 存盘时标题经过 sanitize_name，两种写法都认
+        wanted = {q, sanitize_name(query).casefold()}
+        found = []
+        for root, _, files in os.walk(self.trench_dir):
+            for filename in files:
+                if not filename.endswith(".md"):
+                    continue
+                b = self._load_bucket(os.path.join(root, filename))
+                if b and (
+                    str(b["id"]).casefold() == q
+                    or str(b["metadata"].get("name", "")).strip().casefold() in wanted
+                ):
+                    found.append(b)
+        return found
+
+    async def sink(self, bucket_id: str) -> bool:
+        """沉进海沟。"""
+        path = self._find_bucket_file(bucket_id)
+        if not path:
+            return False
+        return self._relocate(path, self.base_dir, self.trench_dir, "trench_at")
+
+    async def raise_from_trench(self, bucket_id: str) -> bool:
+        """从海沟捞回原来的位置。"""
+        path = self._find_bucket_file(bucket_id, [self.trench_dir])
+        if not path:
+            return False
+        # 刷新 last_active，免得刚捞回来就被衰减引擎扫进归档
+        return self._relocate(path, self.trench_dir, self.base_dir, "last_active")
+
+    def _relocate(self, path: str, from_dir: str, to_dir: str, stamp_field: str) -> bool:
+        try:
+            post = frontmatter.load(path)
+            post.metadata.pop("trench_at", None)
+            post[stamp_field] = now_iso()
+            dest = os.path.join(to_dir, os.path.relpath(path, from_dir))
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            # 先搬再写：中途断电也只会有一份，不会两边各留一只
+            shutil.move(path, dest)
+            with open(dest, "w", encoding="utf-8") as f:
+                f.write(frontmatter.dumps(post))
+        except Exception as e:
+            logger.error(f"Trench move failed / 海沟搬运失败: {path}: {e}")
+            return False
+        self._parse_cache.pop(path, None)
+        return True
 
     # ---------------------------------------------------------
     # Archive bucket (move from permanent/dynamic into archive)
@@ -846,15 +927,16 @@ class BucketManager:
     # Internal: find bucket file across all three directories
     # 内部：在三个目录中查找桶文件
     # ---------------------------------------------------------
-    def _find_bucket_file(self, bucket_id: str) -> Optional[str]:
+    def _find_bucket_file(self, bucket_id: str, dirs: list[str] = None) -> Optional[str]:
         """
         Recursively search permanent/dynamic/archive for a bucket file
         matching the given ID.
         在 permanent/dynamic/archive 中递归查找指定 ID 的桶文件。
+        默认不找海沟；要找海沟得显式传 dirs=[self.trench_dir]。
         """
         if not bucket_id:
             return None
-        for dir_path in [self.permanent_dir, self.dynamic_dir, self.archive_dir, self.feel_dir, self.note_dir, self.self_dir]:
+        for dir_path in dirs or [self.permanent_dir, self.dynamic_dir, self.archive_dir, self.feel_dir, self.note_dir, self.self_dir]:
             if not os.path.exists(dir_path):
                 continue
             for root, _, files in os.walk(dir_path):
@@ -890,14 +972,18 @@ class BucketManager:
                 cached = (stamp, dict(post.metadata), post.content)
                 self._parse_cache[file_path] = cached
             _, metadata, content = cached
+            # Callers may edit the metadata, so never hand out the cached one.
+            # 调用方可能会改 metadata，所以每次给一份拷贝。
+            meta = {
+                k: copy.deepcopy(v) if isinstance(v, (list, dict)) else v
+                for k, v in metadata.items()
+            }
+            meta.pop("trench", None)
+            if self._in_trench(file_path):
+                meta["trench"] = True
             return {
                 "id": metadata.get("id", Path(file_path).stem),
-                # Callers may edit the metadata, so never hand out the cached one.
-                # 调用方可能会改 metadata，所以每次给一份拷贝。
-                "metadata": {
-                    k: copy.deepcopy(v) if isinstance(v, (list, dict)) else v
-                    for k, v in metadata.items()
-                },
+                "metadata": meta,
                 "content": content,
                 "path": file_path,
             }
