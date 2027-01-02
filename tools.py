@@ -1614,6 +1614,10 @@ async def _trench_sink(bucket_id: str) -> str:
             _dehydrator.invalidate_cache(text)
     except Exception as e:
         logger.warning(f"Trench cache cleanup failed / 海沟清缓存失败: {bucket_id}: {e}")
+    try:
+        _desire_engine.forget_bucket(bucket["content"])
+    except Exception as e:
+        logger.warning(f"Trench thought cleanup failed / 海沟清念头失败: {bucket_id}: {e}")
 
     name = bucket["metadata"].get("name", bucket_id)
     out = f"⚓ 已沉进海沟: [{name}] {bucket_id}。记住完整标题或 ID，打开要用。"

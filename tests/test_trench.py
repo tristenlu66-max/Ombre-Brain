@@ -150,6 +150,25 @@ async def test_sink_clears_index_and_summary_cache(live_tools, test_config, monk
     assert deh._get_cached_summary(content) is None
 
 
+@pytest.mark.asyncio
+async def test_sink_clears_copied_thoughts(live_tools, test_config, monkeypatch):  # noqa: F811
+    """2027-01-02 沉第一只真桶时发现：breath 末尾的闪念还挂着它的开头。"""
+    from desire_engine import DesireEngine, add_thought
+    tools, bm = live_tools
+    desire = DesireEngine(test_config)
+    monkeypatch.setattr(tools, "_desire_engine", desire)
+    content = f"{SECRET}，那时候\n我想你想了很久，写了很长很长的一封信，一直没有寄出去，也没有告诉过任何人。"
+    bid = await _make(bm, content=content)
+    desire.state["thoughts"] = []
+    add_thought(desire.state, content[:48], "attachment", 0.0)
+    add_thought(desire.state, "别的桶留下的念头，这一条要留着", "curiosity", 0.0)
+    assert SECRET in desire.state_block()
+    await tools.trace(bid, trench=1)
+    assert [t["text"] for t in desire.state["thoughts"]] == ["别的桶留下的念头，这一条要留着"]
+    assert SECRET not in desire.state_block()
+    assert SECRET not in DesireEngine(test_config).state_block()   # 存盘的那份也清了
+
+
 @pytest.fixture
 def panel(live_tools, test_config, monkeypatch):  # noqa: F811
     import routes
