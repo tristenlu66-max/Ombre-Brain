@@ -22,6 +22,7 @@ from utils import strip_wikilinks, count_tokens_approx
 from private_rooms import room_open_sync, room_put_sync, room_list_sync, room_del_sync
 from todos import TodoStore
 from debts import DebtStore
+from trench import TrenchGate
 from decay_engine import BOTTLE_DOMAIN
 import pinned_surfacing as _ps
 import surfacing_seats as _seats
@@ -40,6 +41,7 @@ _fire_webhook = None
 _raw_store = None   # 第3刀 3a
 _todo_store = None
 _debt_store = None
+_trench_gate = None
 
 # 上一次奶瓶节出过的桶，下一次优先避开。进程内存，重启即忘——
 # 忘了也不要紧，最坏是连出两次同一条。
@@ -52,7 +54,7 @@ def register_tools(*, mcp, config, bucket_mgr, dehydrator, decay_engine,
     """Called once from server.py to inject shared instances."""
     global _mcp, _config, _bucket_mgr, _dehydrator, _decay_engine
     global _embedding_engine, _desire_engine, _fire_webhook, _raw_store, _todo_store   # 3a
-    global _debt_store
+    global _debt_store, _trench_gate
     _mcp = mcp
     _config = config
     _bucket_mgr = bucket_mgr
@@ -64,12 +66,14 @@ def register_tools(*, mcp, config, bucket_mgr, dehydrator, decay_engine,
     _raw_store = raw_store
     _todo_store = todo_store or TodoStore(os.path.join(os.path.dirname(raw_store.db_path), "todos.sqlite"))
     _debt_store = DebtStore(os.path.join(os.path.dirname(raw_store.db_path), "debts.sqlite"))
+    _trench_gate = TrenchGate(os.path.join(os.path.dirname(raw_store.db_path), "trench_log.jsonl"))
 
     # --- Register all 6 tools on the mcp instance ---
     mcp.tool()(breath)
     mcp.tool()(hold)
     mcp.tool()(grow)
     mcp.tool()(trace)
+    mcp.tool()(trench)
     mcp.tool()(pulse)
     mcp.tool()(dream)
     # 第3刀 3b
@@ -1482,11 +1486,23 @@ async def trace(
     delete: bool = False,
     wonder: int = -1,
     find_replace: str = "",
+    trench: int = -1,
 ) -> str:
-    """修改记忆元数据或内容。resolved=1沉底/0激活,pinned=1钉选/0取消,pin_level=1必出/2场景触发/3背景轮换(仅pinned桶),digested=1隐藏(保留但不浮现)/0取消隐藏,content=替换桶正文(全量覆盖,慎用),find_replace=局部替换(格式'旧文本|||新文本',只替换第一次出现,不覆盖全文),delete=True删除,wonder=1送入wonderland/0移出。只传需改的,-1或空=不改。"""
+    """修改记忆元数据或内容。trench=1沉进海沟(比沉底更深,breath怎么翻都翻不到,只能用trench工具打开)/0捞回原处(要先用trench工具打开过,十分钟内有效),trench要单独用。resolved=1沉底/0激活,pinned=1钉选/0取消,pin_level=1必出/2场景触发/3背景轮换(仅pinned桶),digested=1隐藏(保留但不浮现)/0取消隐藏,content=替换桶正文(全量覆盖,慎用),find_replace=局部替换(格式'旧文本|||新文本',只替换第一次出现,不覆盖全文),delete=True删除,wonder=1送入wonderland/0移出。只传需改的,-1或空=不改。"""
 
     if not bucket_id or not bucket_id.strip():
         return "请提供有效的 bucket_id。"
+
+    if trench in (0, 1):
+        others = (
+            delete or name or domain or tags or content or find_replace
+            or any(v >= 0 for v in (valence, arousal, importance, resolved, pinned,
+                                    pin_level, digested, wonder))
+        )
+        if others:
+            return "trench 要单独用，这次什么都没改。先改完别的，再下沉或捞回。"
+        bid = bucket_id.strip()
+        return await (_trench_sink(bid) if trench == 1 else _trench_raise(bid))
 
     # --- Delete mode ---
     if delete:
@@ -1574,6 +1590,95 @@ async def trace(
 
 
 # =============================================================
+# 海沟 (2027-01-02)
+# 比沉底更深：文件搬进 trench/，日常的路一条都不通。
+# 打开要两步：完整标题或 ID 换凭条，凭条加理由换正文。
+# =============================================================
+async def _trench_sink(bucket_id: str) -> str:
+    bucket = await _bucket_mgr.get(bucket_id)
+    if not bucket:
+        if await _bucket_mgr.get_trench(bucket_id):
+            return f"{bucket_id} 已经在海沟里了。"
+        return f"未找到记忆桶: {bucket_id}"
+    if not await _bucket_mgr.sink(bucket_id):
+        return f"下沉失败: {bucket_id}"
+    _trench_gate.forget(bucket_id)
+
+    # 搜索索引和摘要缓存一并清掉
+    try:
+        _embedding_engine.delete_embedding(bucket_id)
+    except Exception as e:
+        logger.warning(f"Trench embedding cleanup failed / 海沟清索引失败: {bucket_id}: {e}")
+    try:
+        for text in {bucket["content"], strip_wikilinks(bucket["content"])}:
+            _dehydrator.invalidate_cache(text)
+    except Exception as e:
+        logger.warning(f"Trench cache cleanup failed / 海沟清缓存失败: {bucket_id}: {e}")
+
+    name = bucket["metadata"].get("name", bucket_id)
+    out = f"⚓ 已沉进海沟: [{name}] {bucket_id}。记住完整标题或 ID，打开要用。"
+    feels = []
+    for link in bucket["metadata"].get("links") or []:
+        if link.get("edge") == "feels":
+            f = await _bucket_mgr.get(link.get("to", ""))
+            if f:
+                feels.append(f"[{f['metadata'].get('name', f['id'])}] {f['id']}")
+    if feels:
+        out += "\n由它写出来的 feel 还在外面，问鸿湍要不要一起沉: " + "；".join(feels)
+    return out
+
+
+async def _trench_raise(bucket_id: str) -> str:
+    bucket = await _bucket_mgr.get_trench(bucket_id)
+    if not bucket:
+        return f"未找到记忆桶: {bucket_id}"
+    if not _trench_gate.recently_opened(bucket_id):
+        return "捞回来之前要先用 trench 工具打开它（两步确认），打开后十分钟内有效。"
+    if not await _bucket_mgr.raise_from_trench(bucket_id):
+        return f"捞回失败: {bucket_id}"
+    _trench_gate.forget(bucket_id)
+    try:
+        await _embedding_engine.generate_and_store(bucket_id, bucket["content"])
+    except Exception as e:
+        logger.warning(f"Trench re-embed failed / 捞回后重建索引失败: {bucket_id}: {e}")
+    return f"已从海沟捞回: [{bucket['metadata'].get('name', bucket_id)}] {bucket_id}，回到原来的位置。"
+
+
+async def trench(query: str = "", ticket: str = "", reason: str = "") -> str:
+    """打开海沟里的记忆,分两步。第一步 query=完整标题或12位ID(差一个字都不算,不做模糊匹配),只返回标题、日期和一张凭条,不给正文。第二步停下来想清楚是不是真的要开,再传 ticket=凭条 和 reason=为什么要打开,才返回原文;凭条十分钟内有效、只能用一次,每次打开都留记录。看完桶仍在海沟;要捞回来用 trace(bucket_id, trench=0)。下沉用 trace(bucket_id, trench=1)。"""
+    if ticket.strip():
+        if not reason.strip():
+            return "还差一句 reason：为什么要打开。凭条还有效。"
+        bucket_id = _trench_gate.peek(ticket)
+        if not bucket_id:
+            return "凭条无效或已过期，从第一步重新来。"
+        bucket = await _bucket_mgr.get_trench(bucket_id)
+        if not bucket:
+            return "这只桶已经不在海沟里了。"
+        name = bucket["metadata"].get("name", bucket_id)
+        try:
+            _trench_gate.open(ticket, name, reason)
+        except OSError as e:
+            return f"打开记录写不进去，先不开: {e}"
+        created = str(bucket["metadata"].get("created", ""))[:16]
+        return f"⚓ [{name}] [{created}] [bucket_id:{bucket_id}]\n{strip_wikilinks(bucket['content'])}"
+
+    if not query.strip():
+        return "请传 query=完整标题或 ID。"
+    found = await _bucket_mgr.find_trench(query)
+    if not found:
+        return "海沟里没有完全对得上的。"
+    lines = ["海沟里有。正文还没打开，确定要看再传 ticket 和 reason："]
+    for b in found:
+        meta = b["metadata"]
+        lines.append(
+            f"⚓ [{meta.get('name', b['id'])}] 写于 {str(meta.get('created', ''))[:10]}，"
+            f"沉于 {str(meta.get('trench_at', ''))[:10]} ticket:{_trench_gate.issue(b['id'])}"
+        )
+    return "\n".join(lines)
+
+
+# =============================================================
 # Tool 5: pulse — Heartbeat, system status + memory listing
 # 工具 5：pulse — 脉搏，系统状态 + 记忆列表
 # =============================================================
@@ -1590,6 +1695,7 @@ async def pulse(include_archive: bool = False) -> str:
         f"动态记忆桶: {stats['dynamic_count']} 个\n"
         f"归档记忆桶: {stats['archive_count']} 个\n"
         f"自我认知: {stats.get('i_count', 0)} 条\n"
+        f"海沟: {stats.get('trench_count', 0)} 条\n"
         f"总存储大小: {stats['total_size_kb']:.1f} KB\n"
         f"衰减引擎: {'运行中' if _decay_engine.is_running else '已停止'}\n"
     )

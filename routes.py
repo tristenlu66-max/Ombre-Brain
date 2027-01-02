@@ -604,7 +604,7 @@ async def api_buckets(request):
     err = _require_auth(request)
     if err: return err
     try:
-        all_buckets = await _bucket_mgr.list_all(include_archive=True)
+        all_buckets = await _bucket_mgr.list_all(include_archive=True, include_trench=True)
         result = []
         for b in all_buckets:
             meta = b.get("metadata", {})
@@ -613,7 +613,8 @@ async def api_buckets(request):
                 "name": meta.get("name", b["id"]),
                 "type": meta.get("type", "dynamic"),
                 "domain": meta.get("domain", []),
-                "tags": meta.get("tags", []),
+                "tags": [] if meta.get("trench") else meta.get("tags", []),
+                "trench": meta.get("trench", False),
                 "valence": meta.get("valence", 0.5),
                 "arousal": meta.get("arousal", 0.3),
                 "model_valence": meta.get("model_valence"),
@@ -625,12 +626,20 @@ async def api_buckets(request):
                 "last_active": meta.get("last_active", ""),
                 "activation_count": meta.get("activation_count", 1),
                 "score": _decay_engine.calculate_score(meta),
-                "content_preview": strip_wikilinks(b.get("content", ""))[:200],
+                "content_preview": _visible_text(b)[:200],
             })
         result.sort(key=lambda x: x["score"], reverse=True)
         return JSONResponse(result)
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
+
+
+def _visible_text(bucket: dict, expanded: bool = False, strip: bool = True) -> str:
+    """面板能看到的正文。海沟桶默认一个字都不给，按了展开才给。"""
+    if bucket["metadata"].get("trench") and not expanded:
+        return ""
+    text = bucket.get("content") or ""
+    return strip_wikilinks(text) if strip else text
 
 
 async def api_bucket_detail(request):
@@ -640,12 +649,18 @@ async def api_bucket_detail(request):
     bucket_id = request.path_params["bucket_id"]
     bucket = await _bucket_mgr.get(bucket_id)
     if not bucket:
+        bucket = await _bucket_mgr.get_trench(bucket_id)
+    if not bucket:
         return JSONResponse({"error": "not found"}, status_code=404)
     meta = bucket.get("metadata", {})
+    # 海沟桶要按了「展开」（?expand=1）才给正文
+    expanded = request.query_params.get("expand") == "1"
+    if meta.get("trench") and not expanded:
+        meta["tags"] = []
     return JSONResponse({
         "id": bucket["id"],
         "metadata": meta,
-        "content": strip_wikilinks(bucket.get("content", "")),
+        "content": _visible_text(bucket, expanded=expanded),
         "score": _decay_engine.calculate_score(meta),
     })
 
@@ -682,7 +697,7 @@ async def api_search(request):
     if not query:
         return JSONResponse({"error": "missing q parameter"}, status_code=400)
     try:
-        matches = await _bucket_mgr.search(query, limit=10)
+        matches = await _bucket_mgr.search(query, limit=10, include_trench=True)
         result = []
         for b in matches:
             meta = b.get("metadata", {})
@@ -693,7 +708,8 @@ async def api_search(request):
                 "domain": meta.get("domain", []),
                 "valence": meta.get("valence", 0.5),
                 "arousal": meta.get("arousal", 0.3),
-                "content_preview": strip_wikilinks(b.get("content", ""))[:200],
+                "trench": meta.get("trench", False),
+                "content_preview": _visible_text(b)[:200],
             })
         return JSONResponse(result)
     except Exception as e:
@@ -996,6 +1012,7 @@ async def api_system_status(request):
                 "permanent": stats.get("permanent_count", 0),
                 "dynamic": stats.get("dynamic_count", 0),
                 "archive": stats.get("archive_count", 0),
+                "trench": stats.get("trench_count", 0),
                 "total": stats.get("permanent_count", 0) + stats.get("dynamic_count", 0),
             },
             "using_env_password": bool(os.environ.get("OMBRE_DASHBOARD_PASSWORD", "")),
@@ -1263,7 +1280,7 @@ async def api_calendar_summary(request):
 
         # 含归档桶:衰减归档的桶内容完好,日历是回看历史,不该因为"沉底"就让那天变空白。
         # 归档桶在 types 里计为 "archived",前端单独用灰点标出。
-        all_buckets = await _bucket_mgr.list_all(include_archive=True)
+        all_buckets = await _bucket_mgr.list_all(include_archive=True, include_trench=True)
         days = defaultdict(lambda: {"count": 0, "types": defaultdict(int), "valence_sum": 0.0})
 
         for b in all_buckets:
@@ -1301,7 +1318,7 @@ async def api_timeline(request):
         limit = int(request.query_params.get("limit", "200"))
 
         # 和日历一致:含归档桶,否则点开某天会看不到被衰减归档的记忆。
-        all_buckets = await _bucket_mgr.list_all(include_archive=True)
+        all_buckets = await _bucket_mgr.list_all(include_archive=True, include_trench=True)
 
         if year and month:
             prefix = f"{int(year)}-{int(month):02d}"
@@ -1323,7 +1340,8 @@ async def api_timeline(request):
                 "arousal": b["metadata"].get("arousal", 0.3),
                 "importance": b["metadata"].get("importance", 5),
                 "created": created,
-                "snippet": b["content"][:200] if b.get("content") else "",
+                "snippet": _visible_text(b, strip=False)[:200],
+                "trench": b["metadata"].get("trench", False),
                 "pinned": b["metadata"].get("pinned", False),
                 "resolved": b["metadata"].get("resolved", False),
             })
@@ -1390,7 +1408,7 @@ async def api_export_all(request):
         return err
 
     try:
-        all_buckets = await _bucket_mgr.list_all(include_archive=True)
+        all_buckets = await _bucket_mgr.list_all(include_archive=True, include_trench=True)
 
         zip_buffer = io.BytesIO()
         with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -1577,6 +1595,12 @@ async function upload() {
                 else:
                     primary_domain = sanitize_name(domain[0]) if domain else "未分类"
 
+                # 备份里标着海沟的，恢复时也直接回海沟
+                if metadata.get("trench"):
+                    type_dir = os.path.join(
+                        _bucket_mgr.trench_dir, os.path.relpath(type_dir, _bucket_mgr.base_dir)
+                    )
+
                 target_dir = os.path.join(type_dir, primary_domain)
                 os.makedirs(target_dir, exist_ok=True)
 
@@ -1587,7 +1611,11 @@ async function upload() {
                 else:
                     fn = f"{bucket_id}.md"
 
-                existing = _bucket_mgr._find_bucket_file(bucket_id)
+                # 现在沉在海沟里的，用下沉前的旧备份恢复也留在海沟
+                existing = (
+                    _bucket_mgr._find_bucket_file(bucket_id)
+                    or _bucket_mgr._find_bucket_file(bucket_id, [_bucket_mgr.trench_dir])
+                )
                 if existing:
                     file_path = existing
                 else:
@@ -1596,7 +1624,8 @@ async function upload() {
                 with open(file_path, "w", encoding="utf-8") as f:
                     f.write(frontmatter.dumps(post))
 
-                if emb_vector and _embedding_engine and _embedding_engine.enabled:
+                in_trench = _bucket_mgr._in_trench(file_path)
+                if emb_vector and not in_trench and _embedding_engine and _embedding_engine.enabled:
                     try:
                         _embedding_engine._store_embedding(bucket_id, emb_vector)
                         embeddings_restored += 1

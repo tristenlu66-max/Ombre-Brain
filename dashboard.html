@@ -24,6 +24,8 @@
   --feel-subtle: rgba(139,94,131,0.08);
   --note: #D4A999;
   --note-subtle: rgba(212,169,153,0.10);
+  --trench: #2F4A63;
+  --trench-text: #2F4A63;
   --tides: #C9909A;
   --tides-subtle: rgba(201,144,154,0.10);
   --tides-forecast: #F2E0E3;
@@ -66,6 +68,8 @@
   --feel-subtle: rgba(184,140,176,0.1);
   --note: #DBBCB0;
   --note-subtle: rgba(219,188,176,0.1);
+  --trench: #3F6182;
+  --trench-text: #9DBAD6;
   --tides: #D4A0AA;
   --tides-subtle: rgba(212,160,170,0.1);
   --tides-forecast: #3D2A2F;
@@ -189,6 +193,7 @@ body {
 .cat-chip[data-cat="tides"].active { background:var(--tides); }
 .cat-chip[data-cat="wander"].active { background:var(--wander); }
 .cat-chip[data-cat="archived"].active { background:var(--text-tertiary); }
+.cat-chip[data-cat="trench"].active { background:var(--trench); }
 
 /* ===== Tides sub-chips ===== */
 #tides-sub-bar { display:none; justify-content:center; gap:8px; padding:4px 16px 8px; }
@@ -225,6 +230,11 @@ body {
 .bucket-card[data-type="tides"]::before { background:var(--tides); }
 .bucket-card[data-type="wander"]::before,.bucket-card[data-type="wonderland"]::before { background:var(--wander); }
 .bucket-card[data-type="archived"]::before { background:var(--text-tertiary); }
+.bucket-card[data-type="trench"]::before { background:var(--trench); }
+.trench-open {
+  font:inherit; font-size:13px; padding:8px 20px; border-radius:16px; cursor:pointer;
+  border:1px solid var(--trench-text); color:var(--trench-text); background:transparent;
+}
 
 .card-head { display:flex; align-items:center; gap:8px; margin-bottom:6px; }
 .card-icon { font-size:14px; flex-shrink:0; }
@@ -249,6 +259,7 @@ body {
 .tag-i { background:var(--self-subtle); color:var(--self-i); }
 .tag-wander { background:var(--wander-subtle); color:var(--wander); }
 .tag-dynamic { background:var(--accent-subtle); color:var(--accent); }
+.tag-trench { background:var(--trench); color:#fff; }
 
 .emotion-dot {
   width:8px; height:8px; border-radius:50%;
@@ -935,7 +946,7 @@ const I18N = {
     search_placeholder:"搜索记忆…", loading:"加载中…", tl_more:"再往前翻",
     nav_buckets:"记忆桶", nav_calendar:"日历", nav_timeline:"时间线", nav_vault:"保险箱", nav_more:"更多",
     cat_all:"全部", cat_pinned:"📌 钉选", cat_dynamic:"💭 动态", cat_feel:"🫧 感受",
-    cat_note:"📝 笔记", cat_i:"🪞 自我", cat_tides:"🌊 云雨", cat_wander:"🌙 漫步", cat_archived:"📦 归档",
+    cat_note:"📝 笔记", cat_i:"🪞 自我", cat_tides:"🌊 云雨", cat_wander:"🌙 漫步", cat_archived:"📦 归档", cat_trench:"⚓ 海沟", trench_open:"展开", trench_close:"收起",
     timeline_title:"时间线", vault_title:"原文保险箱",
     vault_quick_entry:"快速存入", vault_placeholder:"在此输入原文…",
     vault_note_ph:"备注（可选）", vault_save:"存入",
@@ -970,7 +981,7 @@ const I18N = {
     search_placeholder:"Search memories…", loading:"Loading…", tl_more:"Load older",
     nav_buckets:"Buckets", nav_calendar:"Calendar", nav_timeline:"Timeline", nav_vault:"Vault", nav_more:"More",
     cat_all:"All", cat_pinned:"📌 Pinned", cat_dynamic:"💭 Dynamic", cat_feel:"🫧 Feel",
-    cat_note:"📝 Notes", cat_i:"🪞 Self", cat_tides:"🌊 Tides", cat_wander:"🌙 Wander", cat_archived:"📦 Archived",
+    cat_note:"📝 Notes", cat_i:"🪞 Self", cat_tides:"🌊 Tides", cat_wander:"🌙 Wander", cat_archived:"📦 Archived", cat_trench:"⚓ Trench", trench_open:"Show text", trench_close:"Hide text",
     timeline_title:"Timeline", vault_title:"Raw Vault",
     vault_quick_entry:"Quick Entry", vault_placeholder:"Enter the original text…",
     vault_note_ph:"Note (optional)", vault_save:"Save",
@@ -1131,6 +1142,7 @@ function buildCatBar(){
     {key:'dynamic',label:t('cat_dynamic')}, {key:'feel',label:t('cat_feel')},
     {key:'note',label:t('cat_note')}, {key:'i',label:t('cat_i')},
     {key:'tides',label:t('cat_tides')}, {key:'wander',label:t('cat_wander')}, {key:'archived',label:t('cat_archived')},
+    {key:'trench',label:t('cat_trench')},
   ];
   document.getElementById('cat-bar').innerHTML = cats.map(c=>
     `<div class="cat-chip${c.key===currentCat?' active':''}" data-cat="${c.key}">${c.label}</div>`
@@ -1178,6 +1190,7 @@ function filterBuckets(bk){
     return tb;
   }
   if(currentCat==='wander') return bk.filter(b=>(b.domain||[]).some(d=>d==='wander'||d==='wonderland'));
+  if(currentCat==='trench') return bk.filter(b=>b.trench);
   if(currentCat==='archived') return bk.filter(b=>b.type==='archived'||b.resolved);
   return bk;
 }
@@ -1191,6 +1204,7 @@ function valenceColor(v){
 }
 
 function typeIcon(b){
+  if(b.trench) return '⚓';
   if(b.pinned) return '📌';
   if(b.type==='feel') return '🫧';
   if(b.type==='note') return '📝';
@@ -1204,6 +1218,7 @@ function typeIcon(b){
 }
 
 function typeTag(b){
+  if(b.trench) return `<span class="card-tag tag-trench">${LANG==='zh'?'海沟':'trench'}</span>`;
   if(b.pinned) return `<span class="card-tag tag-pinned">${LANG==='zh'?'钉选':'pinned'}</span>`;
   if(b.type==='feel') return `<span class="card-tag tag-feel">feel</span>`;
   if(b.type==='note') return `<span class="card-tag tag-note">${LANG==='zh'?'笔记':'note'}</span>`;
@@ -1215,6 +1230,7 @@ function typeTag(b){
 }
 
 function dataType(b){
+  if(b.trench) return 'trench';
   if(b.pinned) return 'pinned';
   if((b.domain||[]).includes('tides')) return 'tides';
   if((b.domain||[]).includes('wonderland')) return 'wonderland';
@@ -1261,7 +1277,7 @@ function bucketCard(b){
         <span class="card-name">${esc(b.name)}</span>
         <span class="card-time">${fmtTime(b.last_active||b.created)}</span>
       </div>
-      <div class="card-preview">${esc(b.content_preview)}</div>
+      ${b.trench?'':`<div class="card-preview">${esc(b.content_preview)}</div>`}
       <div class="card-footer">
         ${typeTag(b)}
         <span class="emotion-dot" style="background:${valenceColor(b.valence)};"></span>
@@ -1293,6 +1309,22 @@ async function searchBuckets(q){
   }catch(e){}
 }
 
+// 海沟：正文默认不取，按了「展开」才向服务器要
+function trenchBox(id){
+  return `<div onclick="event.stopPropagation()"><button class="trench-open" onclick="toggleTrench(this,'${id}')">${t('trench_open')}</button><div class="detail-body hidden" style="margin-top:12px;white-space:pre-wrap;word-break:break-word;"></div></div>`;
+}
+async function toggleTrench(btn,id){
+  const body=btn.nextElementSibling;
+  if(!body.classList.contains('hidden')){ body.classList.add('hidden'); body.textContent=''; btn.textContent=t('trench_open'); return; }
+  btn.disabled=true;
+  try{
+    const r=await fetch(BASE+'/api/bucket/'+id+'?expand=1'); const d=await r.json();
+    if(!r.ok) throw new Error(d.error||'err');
+    body.textContent=d.content; btn.textContent=t('trench_close');
+  }catch(e){ body.textContent='Error: '+e.message; }
+  body.classList.remove('hidden'); btn.disabled=false;
+}
+
 // Detail
 async function showDetail(id){
   document.getElementById('detail-overlay').classList.add('open');
@@ -1318,14 +1350,14 @@ async function showDetail(id){
         <div class="detail-field"><div class="detail-label">${t('detail_created')}</div>${(m.created||'—').substring(0,16)}</div>
         <div class="detail-field"><div class="detail-label">${t('detail_active')}</div>${(m.last_active||'—').substring(0,16)}</div>
       </div>
-      ${m.pinned?`<div style="display:flex;align-items:center;gap:10px;margin-bottom:16px;padding:10px 14px;background:var(--bg2);border-radius:var(--radius-sm);">
+      ${m.pinned&&!m.trench?`<div style="display:flex;align-items:center;gap:10px;margin-bottom:16px;padding:10px 14px;background:var(--bg2);border-radius:var(--radius-sm);">
         <span style="font-size:13px;color:var(--text-secondary);">${t('detail_bot_visible')}</span>
         <span style="flex:1;"></span>
         <div id="bot-vis-toggle" onclick="toggleBotVisible('${id}')" style="position:relative;width:44px;height:24px;border-radius:12px;cursor:pointer;background:${m.bot_visible?'var(--accent)':'var(--border-strong)'};transition:background .2s;">
           <span style="position:absolute;top:2px;left:${m.bot_visible?'22':'2'}px;width:20px;height:20px;border-radius:50%;background:#fff;transition:left .2s;box-shadow:0 1px 3px rgba(0,0,0,0.2);"></span>
         </div>
       </div>`:''}
-      <div class="detail-body"${m.type==='note'?" style=\"font-family:'Cormorant Garamond',serif;\"":""}>${esc(b.content)}</div>
+      ${m.trench?trenchBox(id):`<div class="detail-body"${m.type==='note'?" style=\"font-family:'Cormorant Garamond',serif;\"":""}>${esc(b.content)}</div>`}
     `;
     if(m.pinned) _botVisState[id]=!!m.bot_visible;
   }catch(e){ dc.innerHTML='<div class="loading">Error: '+e.message+'</div>'; }
@@ -1450,6 +1482,7 @@ function renderTlItem(item){
   return `<div class="tl-card" onclick="toggleTlContent('${item.id}','${uid}')" style="border-left:3px solid ${borderC};">
     <div class="tl-card-head">
       <span class="tl-type-badge" style="border-color:${typeC};color:${typeC};">${typeLabel}</span>
+      ${item.trench?`<span class="card-tag tag-trench">${LANG==='zh'?'海沟':'trench'}</span>`:''}
       ${item.pinned?'<span style="font-size:9px;background:var(--pinned);color:#fff;padding:1px 5px;border-radius:6px;">pin</span>':''}
       <span style="font-size:11px;color:var(--text-tertiary);margin-left:auto;">${time}</span>
     </div>
@@ -1470,7 +1503,7 @@ async function toggleTlContent(bid,uid){
   try{
     const r=await fetch(BASE+'/api/bucket/'+bid); if(!r.ok){ el.innerHTML='—'; return; }
     const d=await r.json(); const m=d.metadata||{};
-    el.innerHTML=`<div style="font-size:13px;line-height:1.7;white-space:pre-wrap;word-break:break-word;">${esc(d.content)}</div>
+    el.innerHTML=`${m.trench?trenchBox(bid):`<div style="font-size:13px;line-height:1.7;white-space:pre-wrap;word-break:break-word;">${esc(d.content)}</div>`}
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;font-size:11px;color:var(--text-tertiary);">
         ${m.domain?`<span>${(m.domain||[]).join(', ')}</span>`:''}
         ${m.valence!=null?`<span>V${m.valence} / A${m.arousal}</span>`:''}
