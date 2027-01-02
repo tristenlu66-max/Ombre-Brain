@@ -37,7 +37,7 @@ from typing import Optional
 import frontmatter
 from rapidfuzz import fuzz
 
-from utils import generate_bucket_id, sanitize_name, safe_path, now_iso
+from utils import generate_bucket_id, sanitize_name, clean_display_name, safe_path, now_iso
 
 logger = logging.getLogger("ombre_brain.bucket")
 
@@ -134,7 +134,8 @@ class BucketManager:
         pinned/protected 桶不参与合并与衰减，importance 强制锁定为 10。
         """
         bucket_id = generate_bucket_id()
-        bucket_name = sanitize_name(name) if name else bucket_id
+        # 标题保留斜杠；文件名在下面另外清洗
+        bucket_name = clean_display_name(name) if name else bucket_id
         # feel buckets are allowed to have empty domain; others default to ["未分类"]
         if bucket_type == "feel":
             domain = domain if domain is not None else []
@@ -206,7 +207,7 @@ class BucketManager:
         # --- Filename: readable_name_bucketID.md (Obsidian friendly) ---
         # --- 文件名：可读名称_桶ID.md ---
         if bucket_name and bucket_name != bucket_id:
-            filename = f"{bucket_name}_{bucket_id}.md"
+            filename = f"{sanitize_name(bucket_name)}_{bucket_id}.md"
         else:
             filename = f"{bucket_id}.md"
         file_path = safe_path(target_dir, filename)
@@ -308,7 +309,7 @@ class BucketManager:
         if "arousal" in kwargs:
             post["arousal"] = max(0.0, min(1.0, float(kwargs["arousal"])))
         if "name" in kwargs:
-            post["name"] = sanitize_name(kwargs["name"])
+            post["name"] = clean_display_name(kwargs["name"])
         if "resolved" in kwargs:
             post["resolved"] = bool(kwargs["resolved"])
         if "pinned" in kwargs:
@@ -834,7 +835,7 @@ class BucketManager:
         q = (query or "").strip().casefold()
         if not q:
             return []
-        # 存盘时标题经过 sanitize_name，两种写法都认
+        # 新桶标题原样存（带斜杠）；2027-01-02 以前的桶存的是 sanitize_name 过的，两种写法都认
         wanted = {q, sanitize_name(query).casefold()}
         found = []
         for root, _, files in os.walk(self.trench_dir):

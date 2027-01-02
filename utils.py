@@ -200,6 +200,18 @@ def sanitize_name(name: str) -> str:
     return cleaned if cleaned else "unnamed"
 
 
+def clean_display_name(name: str) -> str:
+    """
+    桶标题（写进 frontmatter、给人看的那个）：只去控制字符、收掉首尾空白、截 80 字。
+    斜杠和反斜杠都留着——"2027/1/1·元旦" 不能存成 "202711·元旦"。
+    文件名另走 sanitize_name，路径安全由那边管。(2027-01-02)
+    """
+    if not isinstance(name, str):
+        return "unnamed"
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", "", name).strip()[:80]
+    return cleaned if cleaned else "unnamed"
+
+
 def safe_path(base_dir: str, filename: str) -> Path:
     """
     Construct a safe file path, ensuring it stays within base_dir.
